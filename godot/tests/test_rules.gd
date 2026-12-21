@@ -46,6 +46,7 @@ func _initialize() -> void:
 func _auto_play(games: int) -> void:
 	var game := SdrGame.new()
 	root.add_child(game)
+	await process_frame
 	game.sleep_scale = 0.02
 	game.start()
 	var finished := 0

@@ -7,11 +7,13 @@ extends Node
 signal changed
 signal discard_made(value: int)
 signal claim_made(choice: String)
+signal deal_made(seat: int, tile: int)
 
 const TURN_TIME := 20.0
 const CLAIM_TIME := 15.0
 const AI_THINK := 0.85
 const AI_ACTION := 0.45
+const DEAL_INTERVAL := 0.032
 
 const ME := Rules.ME
 const OPP := Rules.OPP
@@ -40,6 +42,7 @@ var claim_remaining := 0.0
 var my_turn := false
 var can_self_hu := false
 var running := false
+var dealing := false
 
 var _run_id := 0
 var _turn_ticking := false
@@ -68,6 +71,7 @@ func threshold(seat: int) -> int:
 
 func start() -> void:
 	_run_id += 1
+	var rid: int = _run_id
 	running = true
 	var deck: Array = []
 	for t in 24:
@@ -77,12 +81,6 @@ func start() -> void:
 	hands = [[], []]
 	melds = [[], []]
 	rivers = [[], []]
-	for _i in 22:
-		hands[ME].append(wall_tiles.pop_back())
-	for _i in 21:
-		hands[OPP].append(wall_tiles.pop_back())
-	hands[ME].sort()
-	hands[OPP].sort()
 	wall = wall_tiles.size()
 	focus = null
 	pending_claim = null
@@ -98,8 +96,30 @@ func start() -> void:
 	_turn_ticking = false
 	_claim_ticking = false
 	current_seat = ME
+	dealing = true
 	changed.emit()
-	_run_game(_run_id)
+	await _deal_cards(rid)
+	if rid != _run_id or not running:
+		return
+	dealing = false
+	wall = wall_tiles.size()
+	changed.emit()
+	_run_game(rid)
+
+
+## 逐张发牌：本家、闲家交替各领一张，本家 22 张、闲家 21 张，牌墙随之递减。
+func _deal_cards(rid: int) -> void:
+	for i in 43:
+		if rid != _run_id or not running:
+			return
+		var seat: int = ME if i % 2 == 0 else OPP
+		var t: int = wall_tiles.pop_back()
+		wall = wall_tiles.size()
+		hands[seat].append(t)
+		hands[seat].sort()
+		deal_made.emit(seat, t)
+		changed.emit()
+		await _sleep(DEAL_INTERVAL)
 
 
 func next_game() -> void:
@@ -114,6 +134,7 @@ func stop_to_ready() -> void:
 	_claim_ticking = false
 	my_turn = false
 	can_self_hu = false
+	dealing = false
 	pending_claim = null
 	confirm = null
 	result = null

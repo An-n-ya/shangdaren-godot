@@ -19,13 +19,11 @@ var _toast := ""
 var _toast_t := -99.0
 var _demo_mode := ""
 var _deal_active := false
-var _deal_t0 := 0.0
 var _fly_target: Variant = null
+var _deal_flys: Array = []
+var _deal_targets: Dictionary = {}
 
-const DEAL_TOTAL := 43
-const DEAL_STAGGER := 0.024
-const DEAL_FLY := 0.36
-const DEAL_TIME := 1.38
+const DEAL_CARD_FLY := 0.16
 const DRAW_FLY := 0.28
 
 
@@ -33,6 +31,7 @@ func _ready() -> void:
 	game = SdrGame.new()
 	add_child(game)
 	game.changed.connect(_on_changed)
+	game.deal_made.connect(_on_deal_made)
 	set_process(true)
 	_handle_cmdline()
 
@@ -51,13 +50,25 @@ func _on_changed() -> void:
 	queue_redraw()
 
 
+func _on_deal_made(seat: int, tile: int) -> void:
+	_deal_flys.append({"seat": seat, "tile": tile, "t0": _time})
+	if _deal_flys.size() > 12:
+		_deal_flys.pop_front()
+
+
 func _process(delta: float) -> void:
 	_time += delta
 	if game != null and game.focus != null and game.focus.seq != _focus_seq_seen:
 		_focus_seq_seen = game.focus.seq
 		_focus_t = _time
-	if _deal_active and _time - _deal_t0 >= DEAL_TIME:
-		_deal_active = false
+	if game != null:
+		_deal_active = game.dealing
+	if _deal_flys.size() > 0:
+		var keep: Array = []
+		for f in _deal_flys:
+			if _time - float(f.t0) < DEAL_CARD_FLY:
+				keep.append(f)
+		_deal_flys = keep
 	queue_redraw()
 
 
@@ -153,11 +164,7 @@ func _draw_fly_progress() -> float:
 
 
 func _draw_tray_and_focus(in_game: bool) -> void:
-	var wall_show: int = game.wall if in_game else 96
-	if in_game and _deal_active:
-		var dealt: int = min(DEAL_TOTAL, int((_time - _deal_t0) / DEAL_STAGGER) + 1)
-		wall_show = 96 - dealt
-	var tray := draw_tray(wall_show)
+	var tray := draw_tray(game.wall if in_game else 96)
 	if in_game and game.focus != null and not hide_result:
 		var flying: bool = _is_draw_focus() and _draw_fly_progress() < 1.0
 		if not flying:
@@ -296,12 +303,17 @@ func _draw_log() -> void:
 
 func _draw_hand() -> void:
 	_fly_target = null
-	if _deal_active:
-		return
+	_deal_targets = {}
 	var hand: Array = game.hands[Rules.ME]
 	var cols := Rules.build_hand_columns(hand)
 	if cols.is_empty():
 		return
+	# 仍在飞行途中的发牌先不在手里显示，落位后再逐张出现
+	var deal_skip: Dictionary = {}
+	for f in _deal_flys:
+		if int(f.seat) == Rules.ME:
+			var ft: int = int(f.tile)
+			deal_skip[ft] = int(deal_skip.get(ft, 0)) + 1
 	var draw_flying: bool = _is_draw_focus() and _draw_fly_progress() < 1.0
 	var n: int = cols.size()
 	var tile_w := 60.0
@@ -328,6 +340,12 @@ func _draw_hand() -> void:
 			var sel: bool = idx == game.selected_index and game.my_turn
 			if sel:
 				y -= 12.0
+			if deal_skip.has(tile) and int(deal_skip[tile]) > 0:
+				deal_skip[tile] = int(deal_skip[tile]) - 1
+				if not _deal_targets.has(tile):
+					_deal_targets[tile] = []
+				_deal_targets[tile].append(Rect2(x, y, tile_w, tile_h))
+				continue
 			var drawn: bool = false
 			if tile == game.drawn_tile:
 				drawn = ri == col.rfind(tile)
@@ -636,31 +654,40 @@ func _draw_flying_tile() -> void:
 		draw_card_back(Rect2(c2 - sz2 * 0.5, sz2))
 
 
-## 发牌动画：43 张牌背从托盘依次飞向本家与未央，同时托盘牌数从 96 递减到 53。
+## 发牌动画：每张真实发出的牌从托盘飞向本家手牌槽位（牌面）或未央区域（牌背），
+## 飞行途中不显示在手牌列里，落位后手牌才逐张多起来。
 func _draw_deal_cards() -> void:
-	var elapsed: float = _time - _deal_t0
-	var start_pos := Vector2(640, 162)
-	for k in DEAL_TOTAL:
-		var t0: float = k * DEAL_STAGGER
-		if elapsed < t0:
-			break
-		var p: float = clamp((elapsed - t0) / DEAL_FLY, 0.0, 1.0)
+	var start_pos := Vector2(640, 150)
+	for f in _deal_flys:
+		var age: float = _time - float(f.t0)
+		var p: float = clamp(age / DEAL_CARD_FLY, 0.0, 1.0)
 		if p >= 1.0:
 			continue
 		var e: float = p * p * (3.0 - 2.0 * p)
-		var is_me: bool = k % 2 == 0
-		var idx: int = k / 2
+		var is_me: bool = int(f.seat) == Rules.ME
+		var tile: int = int(f.tile)
 		var end_c: Vector2
 		var end_sz: Vector2
 		if is_me:
-			end_c = Vector2(390.0 + float((idx * 47) % 440), 644.0 + float((idx * 13) % 34))
-			end_sz = Vector2(26, 36)
+			var target: Variant = null
+			if _deal_targets.has(tile) and _deal_targets[tile].size() > 0:
+				var arr: Array = _deal_targets[tile]
+				target = arr[arr.size() - 1]
+			if target != null:
+				end_c = target.get_center()
+				end_sz = target.size
+			else:
+				end_c = Vector2(560, 640)
+				end_sz = Vector2(60, 84)
 		else:
-			end_c = Vector2(1006.0 + float((idx * 23) % 130), 120.0 + float((idx * 11) % 40))
-			end_sz = Vector2(22, 31)
+			end_c = Vector2(1114, 128)
+			end_sz = Vector2(24, 33)
 		var sz: Vector2 = Vector2(34, 48).lerp(end_sz, e)
 		var c: Vector2 = start_pos.lerp(end_c, e) + Vector2(0, -sin(PI * e) * 34.0)
-		draw_card_back(Rect2(c - sz * 0.5, sz))
+		if is_me:
+			draw_tile(Rect2(c - sz * 0.5, sz), tile)
+		else:
+			draw_card_back(Rect2(c - sz * 0.5, sz))
 
 
 func _begin_game() -> void:
@@ -668,9 +695,9 @@ func _begin_game() -> void:
 	hide_result = false
 	_show_log = false
 	_fly_target = null
-	_deal_active = true
-	_deal_t0 = _time
+	_deal_flys.clear()
 	game.start()
+	_deal_active = game.dealing
 
 
 func glossy_rrect(rect: Rect2, top: Color, bottom: Color, radius: int) -> void:
@@ -709,6 +736,7 @@ func _handle_cmdline() -> void:
 func _demo_base() -> void:
 	screen = "table"
 	_deal_active = false
+	_deal_flys.clear()
 	game.stop_to_ready()
 	game.running = true
 	game.result = null
@@ -722,11 +750,13 @@ func _run_demo(demo: String, shot: String) -> void:
 		pass
 	elif demo == "deal":
 		_begin_game()
-		await get_tree().create_timer(0.30).timeout
+		await get_tree().create_timer(0.55).timeout
 	elif demo == "play":
 		screen = "table"
 		game.start()
-		await get_tree().create_timer(1.3).timeout
+		while game.dealing:
+			await get_tree().process_frame
+		await get_tree().create_timer(0.4).timeout
 	elif demo == "claim":
 		_demo_base()
 		game.hands[Rules.ME] = [0, 0, 1, 1, 3, 4, 4, 9, 10, 10, 12, 13, 14, 15, 15, 16, 17, 18, 18]
@@ -807,7 +837,9 @@ func _run_demo(demo: String, shot: String) -> void:
 	elif demo == "confirm":
 		screen = "table"
 		game.start()
-		await get_tree().create_timer(0.4).timeout
+		while game.dealing:
+			await get_tree().process_frame
+		await get_tree().create_timer(0.3).timeout
 		game.confirm = {
 			"title": "确认打出「大」？",
 			"body": "这张「大」属于已成型原句「上大人」。拆开原句打出可能影响牌型，确定仍要打出？",
