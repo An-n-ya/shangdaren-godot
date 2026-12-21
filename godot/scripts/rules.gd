@@ -9,6 +9,8 @@ const ROUNDS := 8
 const GAMES_PER_ROOM := 6
 const ME := 0
 const OPP := 1
+const OPP2 := 2
+const SEATS := 3
 
 const MELD_PENG := "peng"
 const MELD_SEQ := "seq"
