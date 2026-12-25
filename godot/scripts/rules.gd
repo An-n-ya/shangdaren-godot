@@ -117,6 +117,13 @@ static func _rec_find(counts: Array, melds: Array, cur: Array, need: int, best: 
 		counts[i] += 3
 
 
+## 结算拆牌与牌局引擎共用同一计分规则。
+static func group_hu(group: Dictionary) -> int:
+	if round_of(group.tiles[0]) >= 3:
+		return 0
+	return 6 if group.type == MELD_PENG else 3
+
+
 static func _eval_win(counts: Array, melds: Array, cur: Array, best: Array) -> void:
 	var pairs := 0
 	var total := 0
@@ -134,9 +141,7 @@ static func _eval_win(counts: Array, melds: Array, cur: Array, best: Array) -> v
 		groups.append({"type": g.type, "tiles": g.tiles.duplicate()})
 	var hu := 0
 	for g in groups:
-		var r: int = int(g.tiles[0]) / 3
-		if r < 3:
-			hu += 6 if g.type == MELD_PENG else 3
+		hu += group_hu(g)
 	if best[0] == null or hu > best[0].hu:
 		var prs: Array = []
 		for i in 24:

@@ -6,6 +6,7 @@ extends Node
 
 signal changed
 signal discard_made(value: int)
+signal discard_committed(hand_index: int)
 signal claim_made(choice: String)
 signal deal_made(seat: int, tile: int)
 
@@ -23,7 +24,8 @@ var names := ["洋洋", "未央", "阿杰"]
 var ids := ["603331", "402585", "318702"]
 var hands: Array = [[], [], []]
 var melds: Array = [[], [], []]
-var rivers: Array = [[], [], []]
+## 打出时立即入列，吃碰时移入明牌。只记录牌字。
+var river: Array[int] = []
 var wall_tiles: Array = []
 var wall := 0
 var game_no := 1
@@ -37,7 +39,6 @@ var result: Variant = null
 var result_seq := 0
 var claim_seq := 0
 var drawn_tile := -1
-var events: Array = []
 var turn_remaining := 0.0
 var claim_remaining := 0.0
 var my_turn := false
@@ -56,12 +57,14 @@ func _process(delta: float) -> void:
 		turn_remaining = max(0.0, turn_remaining - delta)
 		changed.emit()
 		if turn_remaining <= 0.0 and my_turn:
+			confirm = null
 			_turn_ticking = false
 			discard_made.emit(-3)
 	if _claim_ticking:
 		claim_remaining = max(0.0, claim_remaining - delta)
 		changed.emit()
 		if claim_remaining <= 0.0:
+			confirm = null
 			_claim_ticking = false
 			claim_made.emit("timeout")
 
@@ -81,7 +84,7 @@ func start() -> void:
 	wall_tiles = deck
 	hands = [[], [], []]
 	melds = [[], [], []]
-	rivers = [[], [], []]
+	river.clear()
 	wall = wall_tiles.size()
 	focus = null
 	pending_claim = null
@@ -89,7 +92,6 @@ func start() -> void:
 	confirm = null
 	result = null
 	drawn_tile = -1
-	events = ["牌局开始，庄家洋洋先出牌"]
 	turn_remaining = 0.0
 	claim_remaining = 0.0
 	my_turn = false
@@ -129,6 +131,8 @@ func next_game() -> void:
 
 
 func stop_to_ready() -> void:
+	river.clear()
+	focus = null
 	_run_id += 1
 	running = false
 	_turn_ticking = false
@@ -153,9 +157,6 @@ func _sleep(sec: float) -> void:
 func _push_focus(tile: int, label: String, seat: int = ME) -> void:
 	_focus_seq += 1
 	focus = {"tile": tile, "label": label, "seat": seat, "seq": _focus_seq}
-	events.append("%s「%s」" % [label, Rules.char_of(tile)])
-	if events.size() > 30:
-		events.pop_front()
 	changed.emit()
 
 
@@ -223,10 +224,37 @@ func _pick_discard(seat: int) -> int:
 	return best_tile
 
 
-func _ai_discard(seat: int) -> int:
-	var t := _pick_discard(seat)
-	hands[seat].erase(t)
-	return t
+## 玩家能推知的未见张数，包括牌墙和对手暗手，不读取二者的牌面。
+func unseen_counts() -> Array[int]:
+	var counts: Array[int] = []
+	counts.resize(Rules.CHARS.length())
+	counts.fill(4)
+	for tile in hands[ME]:
+		counts[tile] -= 1
+	for tile in river:
+		counts[tile] -= 1
+	for groups in melds:
+		for group in groups:
+			for tile in group.tiles:
+				counts[tile] -= 1
+	return counts
+
+
+func _play_tile(seat: int, tile: int) -> void:
+	hands[seat].erase(tile)
+	river.append(tile)
+	_push_focus(tile, ("我" if seat == ME else names[seat]) + " 打出", seat)
+
+
+func _claim_meld(seat: int, pair: Array) -> void:
+	var tile: int = river.pop_back()
+	for t in pair:
+		hands[seat].erase(t)
+	var tiles := pair + [tile]
+	tiles.sort()
+	var peng: bool = pair[0] == pair[1]
+	melds[seat].append({"type": Rules.MELD_PENG if peng else Rules.MELD_SEQ, "tiles": tiles})
+	_push_focus(tile, ("我" if seat == ME else names[seat]) + (" 碰" if peng else " 吃"), seat)
 
 
 func tap_card(index: int) -> void:
@@ -254,11 +282,11 @@ func request_discard(index: int) -> void:
 			"body": "这张「%s」属于已成型%s。拆开%s打出可能影响牌型，确定仍要打出？" % [Rules.char_of(tile), br[0], br[1]],
 			"confirm_label": "仍要打出",
 			"cancel_label": "取消，换一张",
-			"action": _do_confirm_discard.bind(tile),
+			"action": _do_confirm_discard.bind(index),
 		}
 		changed.emit()
 	else:
-		_emit_discard(tile)
+		_emit_discard(index)
 
 
 func _break_reason(tile: int) -> Variant:
@@ -273,7 +301,9 @@ func _break_reason(tile: int) -> Variant:
 	return null
 
 
-func _emit_discard(tile: int) -> void:
+func _emit_discard(index: int) -> void:
+	var tile: int = hands[ME][index]
+	discard_committed.emit(index)
 	selected_index = -1
 	changed.emit()
 	discard_made.emit(tile)
@@ -327,7 +357,9 @@ func choose_claim(choice: String) -> void:
 		if must_peng or must_chi:
 			var t := Rules.char_of(pending_claim.tile)
 			var reason := ""
-			if must_peng:
+			if must_peng and must_chi:
+				reason = "「%s」可以碰，也可以吃成「%s」" % [t, Rules.round_name(pending_claim.tile)]
+			elif must_peng:
 				reason = "你有对子「%s」「%s」可碰，有对不碰" % [t, t]
 			else:
 				reason = "你有「%s」可吃成原句，有口不抵" % t
@@ -335,7 +367,7 @@ func choose_claim(choice: String) -> void:
 				"title": "确认过牌？",
 				"body": "%s，确定要过牌吗？" % reason,
 				"confirm_label": "仍要过",
-				"cancel_label": "取消，换一张",
+				"cancel_label": "重新选择",
 				"action": _do_confirm_pass,
 			}
 			changed.emit()
@@ -344,9 +376,9 @@ func choose_claim(choice: String) -> void:
 	claim_made.emit(choice)
 
 
-func _do_confirm_discard(tile: int) -> void:
+func _do_confirm_discard(index: int) -> void:
 	confirm = null
-	_emit_discard(tile)
+	_emit_discard(index)
 
 
 func _do_confirm_pass() -> void:
@@ -373,14 +405,14 @@ func hint_text() -> String:
 		return ""
 	var w = pending_claim
 	if w != null:
-		var c := Rules.char_of(w.tile)
+		var actions := PackedStringArray()
 		if "hu" in w.options:
-			return "可胡「%s」！" % c
-		var from_name: String = names[int(w.from)]
+			actions.append("胡")
 		if "peng" in w.options:
-			return "%s打出「%s」，可碰" % [from_name, c]
+			actions.append("碰")
 		if "chi" in w.options:
-			return "%s打出「%s」，可吃成原句" % [from_name, c]
+			actions.append("吃")
+		return "%s打出「%s」  可%s" % [names[w.from], Rules.char_of(w.tile), "、".join(actions)]
 	if can_self_hu:
 		return "可自摸胡牌"
 	if my_turn:
@@ -455,7 +487,6 @@ func _end_win(win: Dictionary, seat: int, self_draw: bool) -> void:
 		"winner_name": names[seat],
 	}
 	result_seq += 1
-	events.append("%s %s胡牌，胡息 %d" % [names[seat], "自摸" if self_draw else "接胡", hu])
 	changed.emit()
 
 
@@ -477,7 +508,6 @@ func _end_draw() -> void:
 		"winner_name": "",
 	}
 	result_seq += 1
-	events.append("流局，牌墩已摸完")
 	changed.emit()
 
 
@@ -523,9 +553,7 @@ func _run_game(rid: int) -> void:
 				res = _pick_discard(ME)
 			drawn_tile = -1
 			selected_index = -1
-			hands[ME].erase(res)
-			rivers[ME].append(res)
-			_push_focus(res, "我 打出", ME)
+			_play_tile(ME, res)
 			await _sleep(0.36)
 			if rid != _run_id:
 				return
@@ -533,7 +561,6 @@ func _run_game(rid: int) -> void:
 			for s in [OPP, OPP2]:
 				var w_ai: Variant = _win_with(s, res)
 				if w_ai != null:
-					rivers[ME].pop_back()
 					_end_win(w_ai, s, false)
 					return
 			var peng_seat := -1
@@ -542,11 +569,7 @@ func _run_game(rid: int) -> void:
 					peng_seat = s
 					break
 			if peng_seat >= 0:
-				rivers[ME].pop_back()
-				hands[peng_seat].erase(res)
-				hands[peng_seat].erase(res)
-				melds[peng_seat].append({"type": Rules.MELD_PENG, "tiles": [res, res, res]})
-				_push_focus(res, names[peng_seat] + " 碰", peng_seat)
+				_claim_meld(peng_seat, [res, res])
 				await _sleep(0.52)
 				if rid != _run_id:
 					return
@@ -579,9 +602,8 @@ func _run_game(rid: int) -> void:
 		if ai_win != null:
 			_end_win(ai_win, seat, true)
 			return
-		var dd := _ai_discard(seat)
-		rivers[seat].append(dd)
-		_push_focus(dd, nm + " 打出", seat)
+		var dd := _pick_discard(seat)
+		_play_tile(seat, dd)
 		await _sleep(AI_ACTION)
 		if rid != _run_id:
 			return
@@ -589,7 +611,6 @@ func _run_game(rid: int) -> void:
 		var other_ai_hu: Variant = _win_with(other, dd)
 		var my_hu: Variant = _win_with(ME, dd)
 		if other_ai_hu != null and my_hu == null:
-			rivers[seat].pop_back()
 			_end_win(other_ai_hu, other, false)
 			return
 		var choice := await _await_claim(dd, seat)
@@ -597,32 +618,12 @@ func _run_game(rid: int) -> void:
 			return
 		if choice == "hu":
 			if my_hu != null:
-				rivers[seat].pop_back()
 				_end_win(my_hu, ME, false)
 				return
-		elif choice == "peng":
-			rivers[seat].pop_back()
-			hands[ME].erase(dd)
-			hands[ME].erase(dd)
-			melds[ME].append({"type": Rules.MELD_PENG, "tiles": [dd, dd, dd]})
-			_push_focus(dd, "我 碰", ME)
-			await _sleep(0.42)
-			if rid != _run_id:
-				return
-			seat = ME
-			need_draw = false
-			skip_hu = true
-			continue
-		elif choice == "chi":
-			var pair = chi_pair(dd)
+		elif choice == "peng" or choice == "chi":
+			var pair = [dd, dd] if choice == "peng" else chi_pair(dd)
 			if pair != null:
-				rivers[seat].pop_back()
-				hands[ME].erase(pair[0])
-				hands[ME].erase(pair[1])
-				var mt: Array = [pair[0], pair[1], dd]
-				mt.sort()
-				melds[ME].append({"type": Rules.MELD_SEQ, "tiles": mt})
-				_push_focus(dd, "我 吃", ME)
+				_claim_meld(ME, pair)
 				await _sleep(0.42)
 				if rid != _run_id:
 					return
@@ -632,15 +633,10 @@ func _run_game(rid: int) -> void:
 				continue
 		# 本家过牌后，另一位闲家仍可接胡或碰牌
 		if other_ai_hu != null:
-			rivers[seat].pop_back()
 			_end_win(other_ai_hu, other, false)
 			return
 		if hands[other].count(dd) >= 2 and randf() < 0.75:
-			rivers[seat].pop_back()
-			hands[other].erase(dd)
-			hands[other].erase(dd)
-			melds[other].append({"type": Rules.MELD_PENG, "tiles": [dd, dd, dd]})
-			_push_focus(dd, names[other] + " 碰", other)
+			_claim_meld(other, [dd, dd])
 			await _sleep(0.52)
 			if rid != _run_id:
 				return

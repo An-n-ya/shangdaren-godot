@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="300" height="300" viewBox="0 0 100 100">
+<defs>
+<linearGradient id="metal" x1="0" x2="0.35" y1="0" y2="1">
+<stop stop-color="#ffe6a2"/><stop offset=".4" stop-color="#bb8541"/><stop offset=".68" stop-color="#936329"/><stop offset="1" stop-color="#f1ce84"/></linearGradient>
+<radialGradient id="lacquer" cx=".45" cy=".3" r=".68">
+<stop stop-color="#ffffff" stop-opacity=".12"/><stop offset=".74" stop-color="#441800" stop-opacity="0"/><stop offset="1" stop-color="#210b00" stop-opacity=".54"/></radialGradient>
+</defs>
+<circle cx="50" cy="50" r="48" fill="url(#lacquer)" stroke="url(#metal)" stroke-width="3"/>
+<circle cx="50" cy="50" r="41.5" fill="none" stroke="#ffdf99" stroke-width=".9" opacity=".8"/>
+<path d="M50 3L55 9L50 15L45 9Z M50 85L55 91L50 97L45 91Z M3 50L9 46L14 50L9 54Z M86 50L91 46L97 50L91 54Z" fill="#f5ce84"/>
+</svg>

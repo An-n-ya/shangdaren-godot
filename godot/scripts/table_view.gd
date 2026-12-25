@@ -5,11 +5,14 @@ var game: SdrGame
 var screen := "ready"
 var hide_result := false
 var _hot: Array = []
-var _show_log := false
+var _show_counts := true
 var _show_settings := false
 var _show_rules := false
 var _vibrate := true
-var _colorblind := false
+var _rules_from_settings := false
+var _opening_t := 0.0
+var _action_t := 0.0
+var _self_available := false
 var _time := 0.0
 var _focus_seq_seen := -1
 var _focus_t := -99.0
@@ -23,15 +26,29 @@ var _fly_target: Variant = null
 var _deal_flys: Array = []
 var _deal_targets: Dictionary = {}
 var _hand_cache: Dictionary = {}
+var _discard_origin := Rect2()
 var _fx: Variant = null
 
+const BOOK_INK := Color("33261c")
+const BOOK_MUTED := Color("755b40")
+const BOOK_LINE := Color("996d3e89")
+const TABLE_RECT := Rect2(134, 596, 154, 50)
+const SHARE_RECT := Rect2(304, 596, 110, 50)
+const NEXT_RECT := Rect2(898, 591, 244, 60)
+const START_RECT := Rect2(484, 508, 312, 78)
+const RULES_RECT := Rect2(547, 604, 186, 58)
+const OPENING_DURATION := 0.46
 const DEAL_CARD_FLY := 0.16
 const DRAW_FLY := 0.28
 const DISCARD_FLY := 0.26
 const CLAIM_FLY := 0.34
-const CENTER_RECT := Rect2(602, 282, 76, 106)
-const AVATAR_RECT := Rect2(1166, 44, 68, 68)
-const AVATAR2_RECT := Rect2(24, 42, 60, 60)
+const CENTER_RECT := Rect2(602, 240, 76, 106)
+const AVATAR_RECT := Rect2(1202, 66, 54, 54)
+const AVATAR2_RECT := Rect2(24, 66, 54, 54)
+const COUNTS_TOGGLE := Rect2(1092, 10, 100, 40)
+const COUNTS_PANEL := Rect2(1046, 356, 218, 325)
+const COUNT_CELL := Vector2(66, 34)
+const SETTINGS_RECT := Rect2(1200, 10, 64, 40)
 const DISCARD_LINE_Y := 300.0
 
 var _hand_cols: Array = []
@@ -42,26 +59,47 @@ var _drag: Variant = null
 
 
 func _ready() -> void:
+	texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS
 	game = SdrGame.new()
 	add_child(game)
 	game.changed.connect(_on_changed)
+	game.discard_committed.connect(_on_discard_committed)
 	game.deal_made.connect(_on_deal_made)
 	set_process(true)
 	_handle_cmdline()
 
 
 func _on_changed() -> void:
+	if game.can_self_hu and not _self_available:
+		_action_t = _time
+	_self_available = game.can_self_hu
 	if game.pending_claim != null and game.claim_seq != _claim_seq_seen:
 		_claim_seq_seen = game.claim_seq
+		_action_t = _time
 		if _vibrate:
 			Input.vibrate_handheld(18)
 	if game.result != null and game.result_seq != _result_seq_seen:
 		_result_seq_seen = game.result_seq
 		_deal_active = false
+		_show_settings = false
+		_show_rules = false
 		hide_result = false
 		if _vibrate:
 			Input.vibrate_handheld(60)
 	queue_redraw()
+
+
+# 同字牌可能已被手动分到不同列。只在确认出牌后移除实际点击的那一张。
+func _on_discard_committed(index: int) -> void:
+	for slot in _hand_slots:
+		if slot.index != index:
+			continue
+		_discard_origin = slot.rect
+		var col: Array = _hand_cols[slot.col]
+		col.remove_at(slot.row)
+		if col.is_empty():
+			_hand_cols.remove_at(slot.col)
+		return
 
 
 func _on_deal_made(seat: int, tile: int) -> void:
@@ -72,6 +110,8 @@ func _on_deal_made(seat: int, tile: int) -> void:
 
 func _process(delta: float) -> void:
 	_time += delta
+	if screen == "opening" and _time - _opening_t >= OPENING_DURATION:
+		_begin_game()
 	if screen != "table" or game == null or game.result != null or game.confirm != null or (game != null and not game.my_turn):
 		if _drag != null or _press != null:
 			_drag = null
@@ -144,6 +184,7 @@ func _on_pointer_move(pos: Vector2) -> void:
 			"tile": int(slot.tile),
 			"col": int(slot.col),
 			"row": int(slot.row),
+			"index": int(slot.index),
 			"grab": _press.pos - rect.position,
 			"pos": pos,
 		}
@@ -170,7 +211,7 @@ func _end_drag(pos: Vector2) -> void:
 		_drag = null
 		_press = null
 		if _can_drag_hand():
-			var idx: int = game.hands[Rules.ME].find(tile)
+			var idx: int = d.index
 			if idx >= 0:
 				game.selected_index = -1
 				game.request_discard(idx)
@@ -267,34 +308,34 @@ func _toast_msg(msg: String) -> void:
 
 func _draw() -> void:
 	_hot.clear()
-	draw_scene(_time)
-	var in_game: bool = screen == "table"
-	_draw_topbar()
-	_draw_tray_and_focus(in_game)
-	_draw_my_panel(in_game)
-	_draw_opp_panel(in_game)
-	_draw_opp2_panel(in_game)
+	var in_game := screen == "table"
+	var t := clampf((_time - _opening_t) / OPENING_DURATION, 0, 1) if screen == "opening" else 0.0
+	draw_scene(0.0 if in_game else 1.0 - smoothstep(0, 1, t))
 	if in_game:
+		_draw_topbar()
+		_draw_tray_and_focus()
+		_draw_player(Rules.ME, Rect2(24, 646, 54, 54), Color("a04a2c"))
+		_draw_player(Rules.OPP, AVATAR_RECT, Color("435369"))
+		_draw_player(Rules.OPP2, AVATAR2_RECT, Color("386858"))
 		_draw_seat_melds(Rules.ME)
 		_draw_seat_melds(Rules.OPP)
 		_draw_seat_melds(Rules.OPP2)
-		_draw_seat_river(Rules.ME)
-		_draw_seat_river(Rules.OPP)
-		_draw_seat_river(Rules.OPP2)
+		if _show_counts and not game.dealing and (game.result == null or hide_result):
+			_draw_counts()
 		_draw_hint()
 		_draw_hand()
 		_draw_flying_tile()
 		_draw_action_fx()
 		_draw_drag_fx()
 	else:
-		_draw_ready()
+		_draw_ready(t)
+		if screen == "opening":
+			return
 	_draw_side_buttons()
 	if in_game and game.result == null:
 		_draw_actions()
 	if in_game and _deal_active and game.result == null:
 		_draw_deal_cards()
-	if _show_log and not _show_settings and not _show_rules:
-		_draw_log()
 	if game.confirm != null:
 		_draw_confirm()
 	if _show_settings:
@@ -316,15 +357,8 @@ func _draw() -> void:
 
 
 func _draw_topbar() -> void:
-	rrect(Rect2(400, 8, 480, 32), Color(0.16, 0.13, 0.2, 0.72), 16, Color(1, 1, 1, 0.2), 1)
-	txt_c("房间号: 603331    局数: %d/%d" % [game.game_no, Rules.GAMES_PER_ROOM], 640, 30, 16, C_CREAM)
-	for i in 4:
-		var bh := 4.0 + i * 3.0
-		draw_rect(Rect2(806 + i * 6, 29 - bh, 4, bh), Color(1, 1, 1, 0.75))
-	rrect(Rect2(840, 17, 24, 12), Color(1, 1, 1, 0.0), 3, Color(1, 1, 1, 0.75), 1)
-	draw_rect(Rect2(843, 20, 14, 6), Color(1, 1, 1, 0.75))
-	draw_rect(Rect2(865, 21, 2, 5), Color(1, 1, 1, 0.6))
-	txt("练习场 · 恩施绍胡", 16, 27, 12, Color(1, 1, 1, 0.5))
+	rrect(Rect2(503, 12, 274, 36), PANEL, 18, TRIM, 1)
+	txt_c("恩施绍胡  ·  练习场    第 %d / %d 局" % [game.game_no, Rules.GAMES_PER_ROOM], 640, 36, 17, C_CREAM)
 
 
 func _is_draw_focus() -> bool:
@@ -337,9 +371,11 @@ func _draw_fly_progress() -> float:
 	return clamp((_time - _focus_t) / DRAW_FLY, 0.0, 1.0)
 
 
-func _draw_tray_and_focus(in_game: bool) -> void:
-	var tray := draw_tray(game.wall if in_game else 96)
-	if in_game and game.focus != null and not hide_result:
+func _draw_tray_and_focus() -> void:
+	var tray := draw_tray(game.wall)
+	if game.focus != null and not hide_result:
+		if _is_draw_focus() and game.focus.seat != Rules.ME:
+			return
 		var flying: bool = _is_draw_focus() and _draw_fly_progress() < 1.0
 		var hide_for_fx: bool = _fx != null and (_fx.kind == "discard" or (_fx.kind == "claim" and _fx_progress() < 1.0))
 		if not flying and not hide_for_fx:
@@ -351,87 +387,43 @@ func _draw_tray_and_focus(in_game: bool) -> void:
 			draw_tile(rect, game.focus.tile)
 
 
-func _draw_my_panel(in_game: bool) -> void:
-	var av := Rect2(24, 556, 76, 76)
-	rrect(av, Color("f2e8d4"), 10, C_GOLD_DEEP, 2)
-	hgrad(Rect2(30, 562, 64, 64), Color("e8a05e"), Color("c06a3a"))
-	txt_c("洋", 72, 612, 40, Color(1, 1, 1, 0.92), BRUSH)
-	draw_circle(Vector2(100, 560), 12, Color("d9542b"))
-	draw_circle(Vector2(100, 560), 12, Color(0, 0, 0, 0))
-	txt_c("庄", 100, 565, 12, Color(1, 1, 1))
-	# 回合计时盒
-	if in_game and not _deal_active and (game.my_turn or game.can_self_hu or game.pending_claim != null):
-		var rem: float = game.turn_remaining
-		if game.pending_claim != null:
-			rem = game.claim_remaining
-		var box := Rect2(24, 500, 60, 46)
-		rrect(box, Color(0.08, 0.11, 0.18, 0.72), 8, Color(1, 1, 1, 0.18), 1)
-		if rem > 0.0:
-			txt_c(str(int(ceil(rem))), 54, 533, 26, Color("ffd447"))
-	txt("宏狐定制-洋洋", 24, 652, 14, C_CREAM)
-	rrect(Rect2(24, 660, 54, 22), Color("239ec2"), 11)
-	hgrad(Rect2(30, 662, 42, 8), Color(1, 1, 1, 0.28), Color(1, 1, 1, 0.0))
-	txt("胡息", 31, 676, 13, Color(1, 1, 1))
-	var hu := 0
-	if in_game:
-		hu = Rules.analyze(game.hands[Rules.ME], game.melds[Rules.ME]).hu
-	txt_outline_c(str(hu), 108, 677, 20, C_GOLD, Color(0.15, 0.1, 0.05, 0.85))
-
-
-func _draw_opp_panel(in_game: bool) -> void:
-	var av := Rect2(1160, 52, 60, 60)
-	rrect(av, Color("f2e8d4"), 9, C_GOLD_DEEP, 2)
-	hgrad(Rect2(1164, 56, 52, 52), Color("8f9ec9"), Color("566391"))
-	txt_c("未", 1190, 96, 32, Color(1, 1, 1, 0.92), BRUSH)
-	if in_game and game.current_seat == Rules.OPP and game.result == null and game.turn_remaining > 0.0:
-		var box := Rect2(1094, 60, 56, 46)
-		rrect(box, Color(0.08, 0.11, 0.18, 0.72), 8, Color(1, 1, 1, 0.18), 1)
-		txt_c(str(int(ceil(game.turn_remaining))), 1122, 93, 26, Color("ffd447"))
-	txt_r("Beautiful In White 未央", 1252, 140, 13, C_CREAM)
-	txt_r("ID: 402585", 1252, 155, 10, Color(1, 1, 1, 0.45))
-	rrect(Rect2(1180, 162, 54, 22), Color("239ec2"), 11)
-	hgrad(Rect2(1186, 164, 42, 8), Color(1, 1, 1, 0.28), Color(1, 1, 1, 0.0))
-	txt("胡息", 1187, 178, 13, Color(1, 1, 1))
-	var hu := 0
-	if in_game:
-		hu = Rules.analyze(game.hands[Rules.OPP], game.melds[Rules.OPP]).hu
-	txt_r(str(hu), 1254, 180, 20, C_GOLD)
-
-
-func _draw_opp2_panel(in_game: bool) -> void:
-	var av := Rect2(24, 42, 56, 56)
-	rrect(av, Color("f2e8d4"), 8, C_GOLD_DEEP, 2)
-	hgrad(Rect2(28, 46, 48, 48), Color("86c09e"), Color("477f66"))
-	txt_c("杰", 52, 84, 28, Color(1, 1, 1, 0.92), BRUSH)
-	if in_game and game.current_seat == Rules.OPP2 and game.result == null and game.turn_remaining > 0.0:
-		var box := Rect2(86, 46, 52, 42)
-		rrect(box, Color(0.08, 0.11, 0.18, 0.72), 8, Color(1, 1, 1, 0.18), 1)
-		txt_c(str(int(ceil(game.turn_remaining))), 112, 76, 24, Color("ffd447"))
-	txt("山城·阿杰", 24, 122, 13, C_CREAM)
-	txt("ID: 318702", 24, 136, 10, Color(1, 1, 1, 0.45))
-	rrect(Rect2(24, 144, 54, 22), Color("239ec2"), 11)
-	hgrad(Rect2(30, 146, 42, 8), Color(1, 1, 1, 0.28), Color(1, 1, 1, 0.0))
-	txt("胡息", 31, 160, 13, Color(1, 1, 1))
-	var hu := 0
-	if in_game:
-		hu = Rules.analyze(game.hands[Rules.OPP2], game.melds[Rules.OPP2]).hu
-	txt(str(hu), 94, 161, 18, C_GOLD)
+func _draw_player(seat: int, av: Rect2, tint: Color) -> void:
+	var right := seat == Rules.OPP
+	var me := seat == Rules.ME
+	var panel := Rect2(av.position.x - (98 if right else 8), av.position.y - 8, 160, 70)
+	var active := not game.dealing and game.result == null and (
+		(game.my_turn or game.pending_claim != null) if me else
+		(game.current_seat == seat and game.pending_claim == null and game.turn_remaining > 0))
+	rrect(panel, PANEL, 12, C_GOLD if active else TRIM, 2 if active else 1)
+	rrect(av, tint, 8, TRIM, 1)
+	var name_text: String = game.names[seat]
+	txt_c(name_text.right(1) if seat == Rules.OPP2 else name_text.left(1), av.get_center().x, av.position.y + 39, 34, C_CREAM, BRUSH)
+	var x := panel.position.x + (14 if right else 76)
+	txt(name_text, x, panel.position.y + 29, 18, C_CREAM)
+	if me:
+		rrect(Rect2(x + 45, panel.position.y + 10, 23, 23), Color("ac3c26"), 5)
+		txt_c("庄", x + 56, panel.position.y + 27, 15, C_CREAM)
+	var hu: int = Rules.analyze(game.hands[seat], game.melds[seat]).hu
+	txt("胡息", x, panel.position.y + 54, 14, C_CREAM)
+	txt_c(str(hu), x + 54, panel.position.y + 55, 20, C_GOLD)
+	if active and not game.can_self_hu and game.pending_claim == null and game.turn_remaining > 0:
+		var cx := panel.position.x - 32 if right else panel.end.x + 32
+		var cy := panel.get_center().y
+		draw_circle(Vector2(cx, cy), 22, PANEL)
+		txt_c(str(ceili(game.turn_remaining)), cx, cy + 8, 22, C_GOLD)
 
 
 func _draw_side_buttons() -> void:
-	var g := Vector2(1238, 30)
-	glossy_circle(g, 16, Color(0.75, 0.82, 0.94, 0.85), Color(0.42, 0.5, 0.68, 0.9))
-	txt_c("设", g.x, g.y + 6, 15, Color("162238"))
-	_add_hot(Rect2(g.x - 20, g.y - 20, 40, 40), func():
+	rrect(SETTINGS_RECT, PANEL, 10, TRIM, 1)
+	txt_c("设置", SETTINGS_RECT.get_center().x, 36, 16, C_CREAM)
+	_add_hot(SETTINGS_RECT, func():
 		if not _show_rules:
 			_show_settings = not _show_settings)
-	var c := Vector2(1238, 196)
-	glossy_circle(c, 17, Color(0.85, 0.93, 0.98, 0.9), Color(0.55, 0.68, 0.86, 0.92))
-	for i in 3:
-		draw_circle(Vector2(c.x - 7 + i * 7, c.y), 2.6, Color("1f3350"))
-	_add_hot(Rect2(c.x - 21, c.y - 21, 42, 42), func():
-		if not _show_settings and not _show_rules and game.result == null:
-			_show_log = not _show_log)
+	if screen != "table" or (game.result != null and not hide_result):
+		return
+	rrect(COUNTS_TOGGLE, PANEL, 10, TRIM, 1)
+	txt_c("隐藏牌表" if _show_counts else "显示牌表", COUNTS_TOGGLE.get_center().x, 36, 16, C_CREAM)
+	_add_hot(COUNTS_TOGGLE, func(): _show_counts = not _show_counts)
 
 
 func _draw_seat_melds(seat: int) -> void:
@@ -444,36 +436,30 @@ func _draw_seat_melds(seat: int) -> void:
 			draw_tile(_meld_slot_rect(seat, mi, i), m.tiles[i])
 
 
-func _river_slice(arr: Array, cap: int) -> Array:
-	if arr.size() > cap:
-		return arr.slice(arr.size() - cap)
-	return arr
+func _count_rect(tile: int) -> Rect2:
+	var cell := Vector2(tile % 3, Rules.round_of(tile))
+	return Rect2(COUNTS_PANEL.position + Vector2(10, 42) + cell * COUNT_CELL, COUNT_CELL)
 
 
-func _river_cap(seat: int) -> int:
-	return 25 if seat == Rules.OPP else 20
-
-
-func _river_rect(seat: int, i: int) -> Rect2:
-	if seat == Rules.ME:
-		var col := i / 4
-		var row := i % 4
-		return Rect2(8 + col * 26, 172 + row * 36, 24, 34)
-	if seat == Rules.OPP:
-		var row2 := i / 5
-		var col2 := i % 5
-		return Rect2(1256 - (5 - col2) * 26, 366 + row2 * 36, 24, 34)
-	var col3 := i / 4
-	var row3 := i % 4
-	return Rect2(194 + col3 * 26, 252 + row3 * 36, 24, 34)
-
-
-func _draw_seat_river(seat: int) -> void:
-	var arr := _river_slice(game.rivers[seat], _river_cap(seat))
-	if _fx_hides_river(seat) and arr.size() > 0:
-		arr = arr.slice(0, arr.size() - 1)
-	for i in arr.size():
-		draw_tile(_river_rect(seat, i), arr[i])
+func _draw_counts() -> void:
+	var counts := game.unseen_counts()
+	var p := COUNTS_PANEL.position
+	rrect(COUNTS_PANEL, PANEL, 12, TRIM, 1)
+	txt("未见牌", p.x + 14, p.y + 28, 18, C_CREAM)
+	txt_r("含对手手牌", COUNTS_PANEL.end.x - 14, p.y + 27, 14, Color("b6cfc4"))
+	var grid := _count_rect(0).merge(_count_rect(counts.size() - 1))
+	draw_rect(Rect2(grid.position - Vector2(0, 2), Vector2(grid.size.x, 1)), TRIM)
+	for row in range(1, Rules.ROUNDS, 2):
+		draw_rect(Rect2(_count_rect(row * 3).position, Vector2(grid.size.x, COUNT_CELL.y)), Color("f7e3ad0e"))
+	for col in [1, 2]:
+		draw_rect(Rect2(_count_rect(col).position, Vector2(1, grid.size.y)), Color("ddc99b36"))
+	for tile in counts.size():
+		var c := _count_rect(tile).get_center()
+		var ink := Color("ffac91") if Rules.is_red(tile) else C_CREAM
+		var exhausted := counts[tile] == 0
+		var muted := Color("90a89e")
+		txt_c(Rules.char_of(tile), c.x - 12, c.y + 7, 21, muted if exhausted else ink, BRUSH)
+		txt_c(str(counts[tile]), c.x + 14, c.y + 7, 20, muted if exhausted else C_GOLD)
 
 
 func _draw_hint() -> void:
@@ -481,23 +467,9 @@ func _draw_hint() -> void:
 		return
 	var text := game.hint_text()
 	if text != "" and game.result == null:
-		var hy := 346.0
-		if _fx != null and (str(_fx.kind) == "discard" or (str(_fx.kind) == "claim" and _fx_progress() < 1.0)):
-			hy = 252.0
-		txt_outline_c(text, 640, hy, 16, C_CREAM, Color(0.03, 0.08, 0.18, 0.85))
-
-
-func _draw_log() -> void:
-	var r := Rect2(900, 224, 348, 320)
-	rrect(r, Color(0.05, 0.11, 0.24, 0.9), 12, Color(1, 1, 1, 0.22), 1)
-	txt("对局记录", 918, 252, 16, C_GOLD)
-	var evs: Array = game.events
-	var start: int = max(0, evs.size() - 11)
-	var y := 278.0
-	for i in range(start, evs.size()):
-		txt(evs[i], 918, y, 13, C_CREAM)
-		y += 22.0
-	txt_r("点击右侧气泡收起", 1232, 532, 11, Color(1, 1, 1, 0.45))
+		var w := tw(text, 18) + 36.0
+		rrect(Rect2(640 - w * 0.5, 194, w, 32), PANEL, 16, TRIM, 1)
+		txt_c(text, 640, 217, 18, C_CREAM)
 
 
 func _hand_col_count(tile: int) -> int:
@@ -563,6 +535,7 @@ func _draw_hand() -> void:
 		_hand_cache = {}
 		return
 	var new_cache: Dictionary = {}
+	var next_index: Dictionary = {}
 	# 仍在飞行途中的发牌先不在手里显示，落位后再逐张出现
 	var deal_skip: Dictionary = {}
 	for f in _deal_flys:
@@ -582,7 +555,7 @@ func _draw_hand() -> void:
 		step = min(66.0, (avail - tile_w) / float(n - 1))
 	step = max(step, 34.0)
 	var total_w: float = tile_w + step * float(n - 1)
-	var x0: float = 618.0 - total_w * 0.5
+	var x0: float = 640.0 - total_w * 0.5
 	x0 = max(x0, 176.0)
 	for ci in n:
 		var col: Array = cols[ci]
@@ -596,7 +569,10 @@ func _draw_hand() -> void:
 			if not new_cache.has(tile):
 				new_cache[tile] = []
 			new_cache[tile].append(Rect2(x, y, tile_w, tile_h))
-			var idx: int = hand.find(tile)
+
+			# 按出现次序逐一匹配手牌下标，跨列的同字牌也各有自己的点击目标。
+			var idx := hand.find(tile, next_index.get(tile, 0))
+			next_index[tile] = idx + 1
 			var sel: bool = idx == game.selected_index and game.my_turn
 			if sel:
 				y -= 12.0
@@ -606,18 +582,17 @@ func _draw_hand() -> void:
 					_deal_targets[tile] = []
 				_deal_targets[tile].append(Rect2(x, y, tile_w, tile_h))
 				continue
-			var drawn: bool = false
-			if tile == game.drawn_tile:
-				drawn = ri == col.rfind(tile)
+			var drawn := tile == game.drawn_tile and idx == hand.rfind(tile)
 			if drawn and draw_flying:
 				_fly_target = Rect2(x, y, tile_w, tile_h)
 				continue
+			_hand_slots.append({"tile": tile, "rect": Rect2(x, y, tile_w, tile_h), "col": ci, "row": ri, "index": idx})
 			if _drag != null and int(_drag.col) == ci and int(_drag.row) == ri:
 				rrect(Rect2(x, y, tile_w, tile_h), Color(1, 1, 1, 0.06), 9, Color(1, 1, 1, 0.34), 1)
 				continue
 			draw_tile(Rect2(x, y, tile_w, tile_h), tile, sel, drawn)
-			_hand_slots.append({"tile": tile, "rect": Rect2(x, y, tile_w, tile_h), "col": ci, "row": ri, "index": idx})
-			_add_hot(Rect2(x, y - 6.0, tile_w, tile_h + 12.0), func(): game.tap_card(idx))
+			if game.my_turn and not game.can_self_hu:
+				_add_hot(Rect2(x, y - 6.0, tile_w, tile_h + 12.0), game.tap_card.bind(idx))
 	_hand_cache = new_cache
 
 
@@ -644,13 +619,13 @@ func _draw_drag_fx() -> void:
 	var above: bool = pos.y < DISCARD_LINE_Y
 	# 出牌虚线
 	var line_col: Color = Color(1.0, 0.86, 0.45, 0.95) if above else Color(1, 1, 1, 0.82)
-	var dx := 0.0
-	while dx < 1280.0:
-		draw_line(Vector2(dx, DISCARD_LINE_Y), Vector2(min(dx + 9.0, 1280.0), DISCARD_LINE_Y), line_col, 2.0, true)
+	var dx := 244.0
+	while dx < 1036.0:
+		draw_line(Vector2(dx, DISCARD_LINE_Y), Vector2(min(dx + 9.0, 1036.0), DISCARD_LINE_Y), line_col, 2.0, true)
 		dx += 17.0
 	var tip: String = "松手出牌" if above else "划出虚线出牌"
-	txt_outline_c(tip, 1000, DISCARD_LINE_Y - 16.0, 17, line_col if above else C_CREAM, Color(0.03, 0.08, 0.18, 0.88))
-	_draw_curve_arrow(Vector2(1124, DISCARD_LINE_Y + 68.0), Vector2(1124, DISCARD_LINE_Y - 36.0), line_col)
+	txt_outline_c(tip, 923, DISCARD_LINE_Y - 16.0, 17, line_col if above else C_CREAM, Color(0.03, 0.08, 0.18, 0.88))
+	_draw_curve_arrow(Vector2(993, DISCARD_LINE_Y + 68.0), Vector2(993, DISCARD_LINE_Y - 36.0), line_col)
 	if not above:
 		txt_outline_c("拖到虚线下方：放入能凑成原句的列", 640, DISCARD_LINE_Y + 26.0, 14, Color(1, 1, 1, 0.82), Color(0.03, 0.08, 0.18, 0.82))
 		var hover: int = _drop_col_at(pos)
@@ -682,78 +657,86 @@ func _draw_drag_fx() -> void:
 
 
 func _draw_actions() -> void:
-	if _deal_active:
+	if _deal_active or (game.pending_claim == null and not game.can_self_hu):
 		return
-	if game.pending_claim != null:
-		var opts: Array = game.pending_claim.options
-		var items: Array = []
-		for o in ["hu", "peng", "chi"]:
-			if o in opts:
-				items.append(o)
-		items.append("pass")
-		var cx := 760.0
-		var cy := 292.0
-		var gap := 86.0
-		for it in items:
-			var label := "过"
-			var ctop := Color("a9bfdc")
-			var cbot := Color("6a84ab")
-			var rad := 34.0
-			if it == "hu":
-				label = "胡"
-				ctop = Color("f0a24c")
-				cbot = Color("c9491f")
-				rad = 38.0
-			elif it == "peng":
-				label = "碰"
-				ctop = Color("5fd08e")
-				cbot = Color("1f8a52")
-			elif it == "chi":
-				label = "吃"
-				ctop = Color("5fd08e")
-				cbot = Color("1f8a52")
-			if it == "pass":
-				rad = 28.0
-				var center0 := Vector2(cx, cy)
-				var prog: float = clamp(game.claim_remaining / SdrGame.CLAIM_TIME, 0.0, 1.0)
-				draw_arc(center0, rad + 7.0, -PI * 0.5, -PI * 0.5 + TAU * prog, 40, C_GOLD, 4.0)
-			var center := Vector2(cx, cy)
-			glossy_circle(center, rad, ctop, cbot)
-			txt_c(label, cx, cy + 9, 24, Color(1, 1, 1))
-			var choice: String = it
-			_add_hot(Rect2(cx - rad, cy - rad, rad * 2, rad * 2), func(): game.choose_claim(choice))
-			cx += gap
-	elif game.can_self_hu:
-		var center := Vector2(700, 292)
-		var s: float = 1.0 + 0.04 * sin(_time * 5.0)
-		glossy_circle(center, 44.0 * s, Color("ff7a5c"), Color("c02b1f"))
-		txt_c("自摸", center.x, center.y + 10, 26, Color(1, 1, 1))
-		_add_hot(Rect2(center.x - 46, center.y - 46, 92, 92), func(): game.declare_self_hu())
-		var pc := Vector2(800, 292)
-		glossy_circle(pc, 32, Color("8fbfee"), Color("3f6a9e"))
-		txt_c("过", pc.x, pc.y + 8, 20, Color(1, 1, 1))
-		_add_hot(Rect2(pc.x - 34, pc.y - 34, 68, 68), func(): game.skip_self_hu())
+	var self_draw := game.pending_claim == null
+	var options: Array = ["self"] if self_draw else game.pending_claim.options
+	var items := options.duplicate()
+	items.append("pass")
+	var remaining := game.turn_remaining if self_draw else game.claim_remaining
+	var duration := SdrGame.TURN_TIME if self_draw else SdrGame.CLAIM_TIME
+	var label := {"hu": "胡", "self": "自摸", "peng": "碰", "chi": "吃", "pass": "过"}
+	var colors := {"hu": "ae301c", "self": "ae301c", "peng": "145253", "chi": "316444", "pass": "574735"}
+	for i in items.size():
+		var action: String = items[i]
+		var c := Vector2(988 - (items.size() - 1 - i) * 82, 282)
+		var accent := action in ["hu", "self"]
+		var radius := 38.0 if accent else (30.0 if action == "pass" else 35.0)
+		var t := clampf((_time - _action_t - i * 0.024) / 0.19, 0, 1)
+		var scale_in := 1.0 + (1.0 - t) * 0.18 - sin(PI * t) * 0.11
+		draw_coin(c, radius * scale_in, label[action], Color(colors[action]), accent)
+		if action == "pass":
+			var ratio := clampf(remaining / duration, 0, 1)
+			var ink := C_GOLD if remaining > 3 else Color("ffae84")
+			draw_arc(c, 36, -PI * 0.5, -PI * 0.5 + TAU * ratio, 60, ink, 3.0)
+			txt_c("%d 秒" % ceili(remaining), c.x, c.y + 61, 16, ink)
+		elif action in ["peng", "chi"]:
+			var tile: int = game.pending_claim.tile
+			var preview := Rules.char_of(tile).repeat(3) if action == "peng" else Rules.round_name(tile)
+			txt_c(preview, c.x, c.y + 61, 17, C_CREAM)
+		# 动画只改变绘制大小，触控区域和过牌按钮位置始终固定。
+		var hit := Rect2(c - Vector2(39, 39), Vector2(78, 78))
+		if self_draw:
+			_add_hot(hit, game.declare_self_hu if action == "self" else game.skip_self_hu)
+		else:
+			_add_hot(hit, game.choose_claim.bind(action))
 
 
-func _draw_ready() -> void:
-	txt("恩施字牌 · 上大人", 150, 424, 16, Color(1, 1, 1, 0.75))
-	var pulse := 0.86 + 0.14 * sin(_time * 3.0)
-	draw_string_outline(BRUSH, Vector2(146, 512), "准备", HORIZONTAL_ALIGNMENT_LEFT, -1, 60, 8, Color(0.32, 0.07, 0.04, 0.92))
-	draw_string_outline(BRUSH, Vector2(146, 512), "准备", HORIZONTAL_ALIGNMENT_LEFT, -1, 60, 5, Color(0.32, 0.07, 0.04, 0.92))
-	draw_string(BRUSH, Vector2(146, 512), "准备", HORIZONTAL_ALIGNMENT_LEFT, -1, 60, Color(1.0, 0.83, 0.28, pulse))
-	txt("点击「准备」开始牌局", 156, 544, 14, C_CREAM)
-	_add_hot(Rect2(128, 440, 250, 116), func(): _begin_game())
-	rrect(Rect2(1040, 604, 216, 84), Color(0.05, 0.11, 0.24, 0.55), 12, Color(1, 1, 1, 0.14), 1)
-	txt("三人对局 · 人机练习", 1056, 632, 13, C_CREAM)
-	txt("庄 22 张 / 闲 21 张", 1056, 654, 12, C_MUTED)
-	txt("胡牌 = 6 组 + 2 口，胡息即总分", 1056, 674, 12, C_MUTED)
+func _start_opening() -> void:
+	screen = "opening"
+	_opening_t = _time
+	_hot.clear()
+
+
+func _draw_ready(t: float) -> void:
+	# 三张题字牌翻面后合到牌墩，翻转时保持卡面与字形同步。
+	for i in [0, 2, 1]:
+		var direction: int = i - 1
+		var p := smoothstep(0.04 * i, 0.92 + 0.04 * i, t)
+		var c := Vector2(640 + direction * 157, 256 + abs(direction) * 24)
+		c = c.lerp(Vector2(640, 159), p)
+		var zoom := lerpf(1.0, 0.19, p)
+		var flip := cos(PI * p)
+		draw_set_transform(c, direction * 0.19 * (1.0 - p), Vector2(maxf(0.015, absf(flip)), 1) * zoom)
+		var rect := Rect2(-80, -112, 160, 224)
+		if flip > 0:
+			draw_tile(rect, i)
+			if i == 2:
+				rrect(Rect2(24, 69, 39, 24), C_INK_RED, 3)
+				txt_c("恩施", 43, 87, 17, C_CREAM, BRUSH)
+		else:
+			draw_card_back(rect)
+	draw_set_transform(Vector2.ZERO)
+	if screen == "opening":
+		return
+	for x in [424, 765]:
+		rrect(Rect2(x, 462, 91, 1), TRIM, 0)
+	txt_c("恩施绍胡  ·  三人练习", 640, 470, 22, C_CREAM)
+	draw_lacquer_button(START_RECT, "开始对局", 36)
+	_add_hot(START_RECT, _start_opening)
+	txt_c("玩法说明", 640, 638, 20, C_CREAM)
+	rrect(Rect2(598, 648, 84, 1), TRIM, 0)
+	_add_hot(RULES_RECT, func():
+		_rules_from_settings = false
+		_show_rules = true)
 
 
 func _draw_confirm() -> void:
+	_hot.clear()
 	var c = game.confirm
 	draw_rect(Rect2(0, 0, 1280, 720), Color(0, 0, 0, 0.48))
-	rrect(Rect2(370, 210, 540, 286), Color("102a55"), 16, C_GOLD_DEEP, 2)
-	rrect(Rect2(370, 210, 540, 54), Color("173768"), 16)
+	rrect(Rect2(370, 210, 540, 286), Color("102a26"), 16, C_GOLD_DEEP, 2)
+	rrect(Rect2(370, 210, 540, 54), Color("1c4039"), 16)
 	txt_c(c.title, 640, 245, 21, C_CREAM)
 	draw_multiline_string(UI, Vector2(406, 300), c.body, HORIZONTAL_ALIGNMENT_LEFT, 468, 15, -1, Color(0.93, 0.9, 0.83))
 	var b1 := Rect2(408, 424, 218, 48)
@@ -775,9 +758,10 @@ func _row_toggle(label: String, y: float, on: bool, fn: Callable) -> void:
 
 
 func _draw_settings() -> void:
+	_hot.clear()
 	draw_rect(Rect2(0, 0, 1280, 720), Color(0, 0, 0, 0.45))
-	rrect(Rect2(420, 140, 440, 446), Color("102a55"), 16, C_GOLD_DEEP, 2)
-	rrect(Rect2(420, 140, 440, 54), Color("173768"), 16)
+	rrect(Rect2(420, 140, 440, 446), Color("102a26"), 16, C_GOLD_DEEP, 2)
+	rrect(Rect2(420, 140, 440, 54), Color("1c4039"), 16)
 	txt_c("设置", 640, 175, 21, C_CREAM)
 	_row_toggle("振动反馈", 224, _vibrate, func(): _vibrate = not _vibrate)
 	_row_toggle("红字角标（色弱友好）", 280, _colorblind, func(): _colorblind = not _colorblind)
@@ -786,27 +770,29 @@ func _draw_settings() -> void:
 	txt_c("规则速查", 640, 363, 16, C_CREAM)
 	_add_hot(b1, func():
 		_show_settings = false
+		_rules_from_settings = true
 		_show_rules = true)
-	var b2 := Rect2(470, 392, 340, 46)
-	rrect(b2, Color(1, 1, 1, 0.08), 23, Color(1, 1, 1, 0.32), 1)
-	txt_c("返回准备界面", 640, 421, 16, C_CREAM)
-	_add_hot(b2, func():
-		_show_settings = false
-		_show_log = false
-		_deal_active = false
-		screen = "ready"
-		game.stop_to_ready())
-	var b3 := Rect2(470, 450, 340, 46)
+	if screen == "table":
+		var b2 := Rect2(470, 392, 340, 46)
+		rrect(b2, Color(1, 1, 1, 0.08), 23, Color(1, 1, 1, 0.32), 1)
+		txt_c("返回准备界面", 640, 421, 16, C_CREAM)
+		_add_hot(b2, func():
+			_show_settings = false
+			_deal_active = false
+			screen = "ready"
+			game.stop_to_ready())
+	var b3 := Rect2(470, 450 if screen == "table" else 392, 340, 46)
 	rrect(b3, Color("ffd447"), 23)
-	txt_c("关闭", 640, 479, 17, Color("2a1c08"))
+	txt_c("关闭", 640, b3.position.y + 29, 17, Color("2a1c08"))
 	_add_hot(b3, func(): _show_settings = false)
 	txt_c("上大人 · Godot 版 v1.0", 640, 552, 12, Color(1, 1, 1, 0.4))
 
 
 func _draw_rules() -> void:
+	_hot.clear()
 	draw_rect(Rect2(0, 0, 1280, 720), Color(0, 0, 0, 0.5))
-	rrect(Rect2(240, 46, 800, 628), Color("102a55"), 16, C_GOLD_DEEP, 2)
-	rrect(Rect2(240, 46, 800, 54), Color("173768"), 16)
+	rrect(Rect2(240, 46, 800, 628), Color("102a26"), 16, C_GOLD_DEEP, 2)
+	rrect(Rect2(240, 46, 800, 54), Color("1c4039"), 16)
 	txt_c("规则速查 · 恩施上大人", 640, 81, 21, C_CREAM)
 	var body := "· 牌张：24 字「上大人孔乙己化三千七十士尔小生八九子佳作仁可知礼」各 4 张，共 96 张。\n" \
 		+ "· 对局：三人局。本家（庄）持 22 张先出牌，两位闲家各持 21 张；轮流摸一张、打一张。\n" \
@@ -831,7 +817,7 @@ func _draw_rules() -> void:
 	txt_c("知道了", 640, 645, 17, Color("2a1c08"))
 	_add_hot(b, func():
 		_show_rules = false
-		_show_settings = true)
+		_show_settings = _rules_from_settings)
 
 
 func _result_columns(seat: int) -> Array:
@@ -844,10 +830,7 @@ func _result_columns(seat: int) -> Array:
 			var tiles: Array = g.tiles.duplicate()
 			tiles.sort()
 			tiles.reverse()
-			var r: int = int(tiles[0]) / 3
-			var hu := 0
-			if r < 3:
-				hu = 6 if g.type == Rules.MELD_PENG else 3
+			var hu := Rules.group_hu(g)
 			out.append({"tiles": tiles, "hu": hu})
 		var ps: Array = res.win.pairs.duplicate()
 		ps.sort_custom(func(a, b): return int(a[0]) < int(b[0]))
@@ -865,102 +848,99 @@ func _result_columns(seat: int) -> Array:
 	return out
 
 
-func _draw_result_row(seat: int, y: float) -> void:
+func _draw_winning_hand(columns: Array) -> void:
+	for i in columns.size():
+		var col: Dictionary = columns[i]
+		var x := 170 + i * 86
+		var tiles: Array = col.tiles
+		for j in tiles.size():
+			draw_tile(Rect2(x - 20, 288 - (tiles.size() - j - 1) * 54, 40, 55), tiles[j])
+		var kind := "口" if tiles.size() == 2 else ("克" if tiles[0] == tiles[1] else "原句")
+		var label := "%s +%d" % [kind, col.hu] if col.hu > 0 else kind
+		txt_c(label, x, 370, 16, C_INK_RED if col.hu else BOOK_MUTED)
+
+
+func _draw_settlement_hand(seat: int, y: float) -> void:
+	txt(game.names[seat], 134, y + 24, 22, BOOK_INK)
+	var hu: int = Rules.analyze(game.hands[seat], game.melds[seat]).hu
+	txt("%s · %d 胡" % ["庄" if seat == Rules.ME else "闲", hu], 134, y + 50, 15, BOOK_MUTED)
+	var x := 226.0
+	for col in _result_columns(seat):
+		for tile in col.tiles:
+			draw_tile(Rect2(x, y + 9, 22, 32), tile)
+			x += 23
+		x += 5
+
+
+func _group_label(col: Dictionary) -> String:
+	var tile: int = col.tiles[0]
+	return Rules.char_of(tile).repeat(3) if col.tiles[1] == tile else Rules.round_name(tile)
+
+
+func _draw_bill(columns: Array) -> void:
 	var res = game.result
-	var is_winner: bool = not res.draw and seat == res.winner_seat
-	rrect(Rect2(20, y, 1240, 158), Color(1, 1, 1, 0.055), 14, Color(1, 1, 1, 0.1), 1)
-	var lab := "本家" if seat == Rules.ME else "闲家"
-	draw_string(BRUSH, Vector2(34, y + 48), lab.substr(0, 1), HORIZONTAL_ALIGNMENT_LEFT, -1, 24, C_GOLD)
-	draw_string(BRUSH, Vector2(34, y + 78), lab.substr(1, 1), HORIZONTAL_ALIGNMENT_LEFT, -1, 24, C_GOLD)
-	var av := Rect2(88, y + 12, 62, 62)
-	rrect(av, Color("f2e8d4"), 10, C_GOLD_DEEP, 2)
-	var c0: Color = Color("e8a05e")
-	var c1: Color = Color("c06a3a")
-	var glyph := "洋"
-	if seat == Rules.OPP:
-		c0 = Color("8f9ec9")
-		c1 = Color("566391")
-		glyph = "未"
-	elif seat == Rules.OPP2:
-		c0 = Color("86c09e")
-		c1 = Color("477f66")
-		glyph = "杰"
-	hgrad(Rect2(92, y + 16, 54, 54), c0, c1)
-	txt_c(glyph, 119, y + 57, 32, Color(1, 1, 1, 0.92), BRUSH)
-	txt(game.names[seat], 166, y + 38, 18, C_CREAM)
-	txt("ID: " + game.ids[seat], 166, y + 60, 12, C_MUTED)
-	if is_winner:
-		var badge := "自摸" if res.self_draw else "接胡"
-		rrect(Rect2(166, y + 72, 54, 24), Color("e08a2e"), 12)
-		txt_c(badge, 193, y + 90, 13, Color(1, 1, 1))
-	# 牌列
-	var cols := _result_columns(seat)
-	var tw_ := 30.0
-	var th_ := 42.0
-	var row_step := 32.0
-	var x := 300.0
-	var base_y := y + 138.0
-	for c in cols:
-		var tiles: Array = c.tiles
-		var k: int = tiles.size()
-		for ri in k:
-			var from_bottom: int = k - 1 - ri
-			draw_tile(Rect2(x, base_y - th_ - from_bottom * row_step, tw_, th_), tiles[ri])
-		if c.hu >= 0:
-			txt_c("+%d" % c.hu if c.hu > 0 else "0", x + tw_ * 0.5, y + 154, 13, C_GOLD if c.hu > 0 else C_MUTED)
-		x += tw_ + 7.0
-	# 右侧统计
-	var hu_show: int = res.hu if is_winner else Rules.analyze(game.hands[seat], game.melds[seat]).hu
-	var mingtang: int = res.win.groups.size() if is_winner and res.win != null else 0
-	var fan: int = 0
-	if not res.draw:
-		fan = res.fan if seat == Rules.ME else -res.fan
-		if seat != res.winner_seat:
-			fan = -abs(fan)
-	txt("胡息", 930, y + 38, 16, C_MUTED)
-	txt_r(str(hu_show), 1230, y + 40, 20, C_CREAM)
-	txt("名堂", 930, y + 70, 16, C_MUTED)
-	txt_r(str(mingtang), 1230, y + 72, 20, C_CREAM)
-	txt("总分", 930, y + 104, 16, C_MUTED)
-	var fan_color := C_GOLD if fan > 0 else (Color("ff8b78") if fan < 0 else C_CREAM)
-	txt_r(("%+d" % fan) if fan != 0 else "0", 1230, y + 108, 26, fan_color)
+	txt("胡息明细", 886, 179, 24, BOOK_INK, BRUSH)
+	rrect(Rect2(886, 194, 252, 1), BOOK_LINE, 0)
+	if res.draw:
+		txt("牌墩已摸完", 886, 246, 20, BOOK_INK)
+		txt("无人胡牌，本局不计分", 886, 283, 17, BOOK_MUTED)
+	else:
+		var y := 230
+		for col in columns:
+			if col.hu == 0:
+				continue
+			txt(_group_label(col), 886, y, 20, BOOK_INK)
+			txt_r("+%d 胡" % col.hu, 1138, y, 19, C_INK_RED)
+			y += 34
+		txt("%s起胡线   %d 胡" % ["庄家" if res.winner_seat == Rules.ME else "闲家", res.threshold], 886, 440, 17, BOOK_MUTED)
+	rrect(Rect2(886, 461, 252, 1), BOOK_LINE, 0)
+	txt("合计", 886, 507, 22, BOOK_INK)
+	txt_r("%d 胡" % res.hu, 1138, 508, 32, C_INK_RED, BRUSH)
 
 
 func _draw_result() -> void:
+	_hot.clear()
 	var res = game.result
-	draw_rect(Rect2(0, 0, 1280, 720), Color(0.03, 0.13, 0.34, 0.95))
-	vgrad(Rect2(0, 0, 1280, 120), Color(0.10, 0.25, 0.55, 1.0), Color(0.03, 0.13, 0.34, 0.9))
-	var title := "流局"
-	var tc := Color("cfe2ff")
+	draw_rect(Rect2(0, 0, 1280, 720), Color("031511bc"))
+	var page := Rect2(82, 48, 1116, 624)
+	rrect(page.grow(9), Color("392116"), 9, TRIM, 2)
+	draw_texture_rect(PAPER, page, false)
+	rrect(page.grow(-11), Color.TRANSPARENT, 2, BOOK_LINE, 1)
+	rrect(Rect2(108, 135, 1064, 2), BOOK_LINE, 0)
+	rrect(Rect2(850, 156, 1, 392), BOOK_LINE, 0)
+	rrect(Rect2(108, 569, 1064, 1), BOOK_LINE, 0)
+	txt("第 %d / %d 局" % [game.game_no, Rules.GAMES_PER_ROOM], 136, 105, 18, BOOK_MUTED)
+	var title := "流局" if res.draw else "%s  %s" % [res.winner_name, "自摸" if res.self_draw else "接胡"]
+	txt_c(title, 640, 115, 43, BOOK_INK, BRUSH)
 	if not res.draw:
-		if res.winner_seat == Rules.ME:
-			title = "胜利"
-			tc = Color("ffd447")
-		else:
-			title = "失败"
-			tc = Color("b9c6dd")
-	# 绶带
-	draw_colored_polygon(PackedVector2Array([Vector2(540, 18), Vector2(575, 18), Vector2(575, 58), Vector2(540, 58), Vector2(556, 38)]), Color("8e2a1c"))
-	draw_colored_polygon(PackedVector2Array([Vector2(740, 18), Vector2(705, 18), Vector2(705, 58), Vector2(740, 58), Vector2(724, 38)]), Color("8e2a1c"))
-	rrect(Rect2(560, 4, 160, 54), Color("c9472a") if not res.draw else Color("3d5b8c"), 10, C_GOLD, 3)
-	txt_outline_c(title, 640, 46, 38, tc, Color(0.3, 0.08, 0.04, 0.9), BRUSH)
-	_draw_result_row(Rules.ME, 66)
-	_draw_result_row(Rules.OPP, 230)
-	_draw_result_row(Rules.OPP2, 394)
-	var b1 := Rect2(470, 602, 190, 50)
-	glossy_rrect(b1, Color("4ec07c"), Color("24804c"), 12)
-	txt_c("查看牌桌", 565, 634, 18, Color(1, 1, 1))
-	_add_hot(b1, func():
-		hide_result = true
-		_show_log = false)
-	var b2 := Rect2(686, 602, 150, 50)
-	glossy_rrect(b2, Color("f2b14c"), Color("c77e1e"), 12)
-	txt_c("分享", 761, 634, 18, Color(1, 1, 1))
-	_add_hot(b2, func(): _share_result())
-	var b3 := Rect2(862, 602, 190, 50)
-	glossy_rrect(b3, Color("4aa8ee"), Color("1f6cb4"), 12)
-	txt_c("下一局", 957, 634, 18, Color(1, 1, 1))
-	_add_hot(b3, func():
+		var won: bool = res.winner_seat == Rules.ME
+		var ink := C_INK_RED if won else BOOK_MUTED
+		draw_set_transform(Vector2(766, 97), -0.11)
+		rrect(Rect2(-20, -20, 40, 40), Color.TRANSPARENT, 4, ink, 2)
+		rrect(Rect2(-17, -17, 34, 34), Color.TRANSPARENT, 2, ink, 1)
+		txt_c("胜" if won else "负", 0, 10, 28, ink, BRUSH)
+		draw_set_transform(Vector2.ZERO)
+	txt_r("我的得分", 1040, 105, 18, BOOK_MUTED)
+	txt_r("%+d" % res.fan if res.fan else "0", 1140, 111, 34, C_INK_RED if res.fan > 0 else BOOK_INK)
+	var cols: Array = [] if res.draw else _result_columns(res.winner_seat)
+	if not res.draw:
+		_draw_winning_hand(cols)
+	_draw_bill(cols)
+	var y := 170 if res.draw else 401
+	for seat in Rules.SEATS:
+		if seat == res.winner_seat:
+			continue
+		rrect(Rect2(134, y - 14, 678, 1), BOOK_LINE, 0)
+		_draw_settlement_hand(seat, y)
+		y += 133 if res.draw else 85
+	for button in [TABLE_RECT, SHARE_RECT]:
+		rrect(button, Color("fffbef82"), 8, BOOK_LINE, 1)
+		txt_c("查看牌桌" if button == TABLE_RECT else "分享", button.get_center().x, 628, 20, BOOK_INK)
+	_add_hot(TABLE_RECT, func():
+		hide_result = true)
+	_add_hot(SHARE_RECT, _share_result)
+	draw_lacquer_button(NEXT_RECT, "下一局", 30)
+	_add_hot(NEXT_RECT, func():
 		game.game_no = game.game_no % Rules.GAMES_PER_ROOM + 1
 		_begin_game())
 
@@ -972,12 +952,6 @@ func _fx_progress() -> float:
 	return clamp((_time - _focus_t) / dur, 0.0, 1.0)
 
 
-func _fx_hides_river(seat: int) -> bool:
-	if _fx == null or str(_fx.kind) != "discard":
-		return false
-	return int(_fx.seat) == seat
-
-
 func _fx_hides_meld(seat: int, mi: int) -> bool:
 	if _fx == null or str(_fx.kind) != "claim":
 		return false
@@ -985,11 +959,9 @@ func _fx_hides_meld(seat: int, mi: int) -> bool:
 
 
 func _meld_slot_rect(seat: int, mi: int, i: int) -> Rect2:
-	if seat == Rules.ME:
-		return Rect2(24.0 + mi * 40.0, 356.0 + i * 44.0, 35, 46)
-	if seat == Rules.OPP:
-		return Rect2(1254.0 - (3 - i) * 38.0, 200.0 + mi * 50.0, 36, 47)
-	return Rect2(196.0 + mi * 38.0, 128.0 + i * 40.0, 32, 40)
+	var x := 16 + mi * 31
+	var y := (516 if seat == Rules.ME else 138) + i * 40
+	return Rect2(1280 - x - 28 if seat == Rules.OPP else x, y, 28, 38)
 
 
 func _avatar_rect(seat: int) -> Rect2:
@@ -1007,7 +979,10 @@ func _build_fx() -> void:
 		var from_rect: Rect2
 		if seat == Rules.ME:
 			var arr: Array = _hand_cache.get(tile, [])
-			if arr.size() > 0:
+			if _discard_origin.has_area():
+				from_rect = _discard_origin
+				_discard_origin = Rect2()
+			elif arr.size() > 0:
 				from_rect = arr[arr.size() - 1]
 			else:
 				from_rect = Rect2(560, 600, 60, 84)
@@ -1150,9 +1125,9 @@ func _draw_deal_cards() -> void:
 func _begin_game() -> void:
 	screen = "table"
 	hide_result = false
-	_show_log = false
 	_fly_target = null
 	_fx = null
+	_discard_origin = Rect2()
 	_hand_cache = {}
 	_hand_cols = []
 	_hand_slots.clear()
@@ -1164,24 +1139,24 @@ func _begin_game() -> void:
 	_deal_active = game.dealing
 
 
-func glossy_rrect(rect: Rect2, top: Color, bottom: Color, radius: int) -> void:
-	rrect(Rect2(rect.position + Vector2(0, 3), rect.size), Color(0, 0, 0, 0.3), radius)
-	rrect(rect, bottom.darkened(0.12), radius)
-	rrect(rect.grow(-2.0), top, radius - 2)
-	var hl := Rect2(rect.position + Vector2(radius * 0.6, 3), Vector2(rect.size.x - radius * 1.2, rect.size.y * 0.4))
-	rrect(hl, Color(1, 1, 1, 0.16), radius - 3)
-
-
-func _share_result() -> void:
+func _share_text() -> String:
 	var res = game.result
 	var text := "上大人对局结算："
 	if res.draw:
 		text += "流局"
 	else:
-		text += "%s %s胡牌，胡息 %d，总分 %s%d" % [res.winner_name, "自摸" if res.self_draw else "接胡", res.hu, "+" if res.winner_seat == Rules.ME else "-", res.hu]
+		text += "%s%s，胡息 %d，我的得分 %+d" % [res.winner_name, "自摸" if res.self_draw else "接胡", res.hu, res.fan]
+		for col in _result_columns(res.winner_seat):
+			if col.hu > 0:
+				text += "\n%s +%d 胡" % [_group_label(col), col.hu]
 	for s in Rules.SEATS:
-		text += "\n%s 胡息 %d" % [game.names[s], Rules.analyze(game.hands[s], game.melds[s]).hu]
-	DisplayServer.clipboard_set(text)
+		var hu: int = res.hu if s == res.winner_seat else Rules.analyze(game.hands[s], game.melds[s]).hu
+		text += "\n%s 胡息 %d" % [game.names[s], hu]
+	return text
+
+
+func _share_result() -> void:
+	DisplayServer.clipboard_set(_share_text())
 	_toast_msg("结算已复制到剪贴板")
 
 
@@ -1201,6 +1176,7 @@ func _demo_base() -> void:
 	screen = "table"
 	_deal_active = false
 	_fx = null
+	_discard_origin = Rect2()
 	_hand_cols = []
 	_hand_slots.clear()
 	_hand_col_rects.clear()
@@ -1213,7 +1189,6 @@ func _demo_base() -> void:
 	hide_result = false
 	game.hands = [[], [], []]
 	game.melds = [[], [], []]
-	game.rivers = [[], [], []]
 	game.focus = null
 	game.pending_claim = null
 	game.my_turn = false
@@ -1223,7 +1198,7 @@ func _demo_base() -> void:
 	game.turn_remaining = 0.0
 	game.claim_remaining = 0.0
 	game.hands[Rules.OPP2] = [0, 0, 1, 2, 4, 5, 6, 7, 8, 9, 11, 12, 13, 14, 16, 17, 19, 20, 21, 22, 23]
-	game.rivers[Rules.OPP2] = [3, 9, 14, 19]
+	game.river.assign([2, 10, 3, 5, 13, 9, 8, 20, 14, 11, 22, 19, 19, 7])
 
 
 func _run_demo(demo: String, shot: String) -> void:
@@ -1245,17 +1220,12 @@ func _run_demo(demo: String, shot: String) -> void:
 		game.hands[Rules.ME] = [0, 0, 1, 1, 2, 3, 3, 4, 5, 6, 7, 8, 9, 10, 10, 11, 12, 12, 14, 15, 16, 23]
 		game.hands[Rules.ME].sort()
 		game.hands[Rules.OPP] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 19, 20, 22]
-		game.rivers[Rules.ME] = [2, 5, 8, 11, 19]
-		game.rivers[Rules.OPP] = [10, 13, 20, 22, 7]
 		game.wall = 30
 		game.current_seat = Rules.ME
 		game.turn_remaining = 18.0
-		game.events = ["牌局开始，庄家洋洋先出牌"]
 		await get_tree().process_frame
 		await get_tree().process_frame
-		game.hands[Rules.ME].erase(23)
-		game.rivers[Rules.ME].append(23)
-		game.focus = {"tile": 23, "label": "我 打出", "seat": Rules.ME, "seq": 1}
+		game._play_tile(Rules.ME, 23)
 		await get_tree().create_timer(0.05).timeout
 	elif demo == "peng":
 		_demo_base()
@@ -1263,12 +1233,9 @@ func _run_demo(demo: String, shot: String) -> void:
 		game.hands[Rules.ME].sort()
 		game.hands[Rules.OPP] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 19, 20, 22]
 		game.melds[Rules.ME] = [{"type": "seq", "tiles": [21, 22, 23]}]
-		game.rivers[Rules.ME] = [2, 5, 8, 11, 19]
-		game.rivers[Rules.OPP] = [10, 13, 20, 22, 7]
 		game.wall = 30
 		game.current_seat = Rules.ME
 		game.turn_remaining = 18.0
-		game.events = ["牌局开始，庄家洋洋先出牌"]
 		await get_tree().process_frame
 		await get_tree().process_frame
 		game.hands[Rules.ME].erase(18)
@@ -1278,34 +1245,29 @@ func _run_demo(demo: String, shot: String) -> void:
 		await get_tree().create_timer(0.05).timeout
 	elif demo == "claim":
 		_demo_base()
-		game.hands[Rules.ME] = [0, 0, 1, 1, 3, 4, 4, 9, 10, 10, 12, 13, 14, 15, 15, 16, 17, 18, 18]
+		game.hands[Rules.ME] = [0, 1, 1, 3, 4, 4, 9, 10, 10, 12, 13, 14, 15, 15, 16, 17, 18, 18]
 		game.hands[Rules.ME].sort()
 		game.melds[Rules.ME] = [{"type": "seq", "tiles": [6, 7, 8]}]
-		game.hands[Rules.OPP] = [0, 1, 2, 3, 3, 5, 5, 9, 11, 12, 13, 19, 20, 22, 23]
+		game.hands[Rules.OPP] = [0, 1, 2, 3, 3, 5, 5, 6, 9, 11, 12, 13, 16, 18, 19, 20, 22, 23]
 		game.hands[Rules.OPP].sort()
 		game.melds[Rules.OPP] = [{"type": "peng", "tiles": [21, 21, 21]}]
-		game.rivers[Rules.ME] = [2, 5, 8, 11, 19]
-		game.rivers[Rules.OPP] = [10, 13, 20, 22, 7, 17]
-		game.wall = 41
-		game.current_seat = Rules.OPP
-		game.focus = {"tile": 15, "label": "未央 打出", "seat": Rules.OPP, "seq": 1}
-		game.pending_claim = {"tile": 15, "from": Rules.OPP, "options": ["peng", "chi"]}
+		game.river.append_array([10, 15])
+		game.wall = 17
+		game.current_seat = Rules.OPP2
+		game.focus = {"tile": 15, "label": "阿杰 打出", "seat": Rules.OPP2, "seq": 1}
+		game.pending_claim = {"tile": 15, "from": Rules.OPP2, "options": game.claim_options(15, Rules.OPP2)}
 		game.claim_remaining = 11.0
-		game.events = ["牌局开始，庄家洋洋先出牌", "未央 碰「可」", "未央 打出「八」"]
 		await get_tree().create_timer(0.3).timeout
 	elif demo == "draw":
 		_demo_base()
 		game.hands[Rules.ME] = [0, 0, 1, 1, 2, 3, 3, 4, 5, 6, 7, 8, 9, 10, 10, 11, 12, 12, 14, 15, 16, 23]
 		game.hands[Rules.ME].sort()
 		game.hands[Rules.OPP] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 19, 20, 22]
-		game.rivers[Rules.ME] = [2, 5, 8, 11, 19]
-		game.rivers[Rules.OPP] = [10, 13, 20, 22, 7]
 		game.wall = 30
 		game.current_seat = Rules.ME
 		game.my_turn = true
 		game.drawn_tile = 23
 		game.turn_remaining = 15.0
-		game.events = ["牌局开始，庄家洋洋先出牌", "我 摸牌「礼」"]
 		game.focus = {"tile": 23, "label": "我 摸牌", "seat": Rules.ME, "seq": 1}
 		await get_tree().create_timer(0.12).timeout
 	elif demo == "selfhu":
@@ -1314,8 +1276,6 @@ func _run_demo(demo: String, shot: String) -> void:
 		game.hands[Rules.ME].sort()
 		game.hands[Rules.OPP] = [0, 1, 1, 2, 3, 4, 5, 6, 9, 10, 11, 12, 13, 19, 20, 22, 23]
 		game.hands[Rules.OPP].sort()
-		game.rivers[Rules.ME] = [2, 5, 8, 11, 19]
-		game.rivers[Rules.OPP] = [10, 13, 20, 22, 7]
 		game.wall = 30
 		game.current_seat = Rules.ME
 		game.my_turn = true
@@ -1324,6 +1284,19 @@ func _run_demo(demo: String, shot: String) -> void:
 		game.drawn_tile = 23
 		game.focus = {"tile": 23, "label": "我 摸牌", "seat": Rules.ME, "seq": 1}
 		await get_tree().create_timer(0.3).timeout
+	elif demo == "stalemate":
+		_demo_base()
+		game.hands[Rules.ME] = [0, 0, 1, 2, 4, 5, 7, 9, 10, 11, 12, 13, 15, 16, 16, 17, 19, 20, 21, 22, 23]
+		game.hands[Rules.OPP] = [0, 2, 3, 3, 4, 5, 6, 6, 7, 8, 9, 12, 13, 14, 15, 17, 18, 18, 19, 22, 23]
+		game.river.clear()
+		for tile in Rules.CHARS.length():
+			var copies := 4
+			for hand in game.hands:
+				copies -= hand.count(tile)
+			for i in copies:
+				game.river.append(tile)
+		game.wall = 0
+		game._end_draw()
 	elif demo == "result" or demo == "lose":
 		_demo_base()
 		if demo == "result":
@@ -1333,10 +1306,7 @@ func _run_demo(demo: String, shot: String) -> void:
 			game.hands[Rules.OPP] = [0, 1, 1, 2, 3, 4, 5, 5, 6, 7, 9, 10, 11, 12, 13, 19, 20, 22, 23]
 			game.hands[Rules.OPP].sort()
 			game.melds[Rules.OPP] = [{"type": "seq", "tiles": [15, 16, 17]}]
-			game.rivers[Rules.ME] = [2, 5, 8, 11, 19]
-			game.rivers[Rules.OPP] = [10, 13, 20, 22, 7, 17]
 			game.wall = 18
-			game.events = ["牌局开始，庄家洋洋先出牌", "我 摸牌「礼」"]
 			game._end_win(Rules.find_wins(game.hands[Rules.ME], []), Rules.ME, true)
 		else:
 			var wh2 := [0, 0, 0, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 21, 21, 23, 23]
@@ -1344,8 +1314,6 @@ func _run_demo(demo: String, shot: String) -> void:
 			game.hands[Rules.OPP].sort()
 			game.hands[Rules.ME] = [0, 0, 1, 2, 3, 4, 4, 5, 7, 9, 10, 11, 12, 14, 15, 15, 18, 18, 19, 20, 21]
 			game.hands[Rules.ME].sort()
-			game.rivers[Rules.ME] = [2, 5, 8, 11, 19]
-			game.rivers[Rules.OPP] = [10, 13, 20, 22, 7, 17]
 			game.wall = 20
 			game._end_win(Rules.find_wins(game.hands[Rules.OPP], []), Rules.OPP, false)
 		await get_tree().create_timer(0.3).timeout
