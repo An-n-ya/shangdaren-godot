@@ -21,6 +21,9 @@ const C_GOLD := Color("ffe08a")
 const C_GOLD_DEEP := Color("e8b64c")
 const C_CREAM := Color("f6ecd6")
 const C_MUTED := Color("b9c6dd")
+const LONG_RATIO := 11.8 / 2.9
+const LONG_INKS := [Color("c4221e"), Color("137638"), Color("191717")]
+const TRAY_RECT := Rect2(576, 61, 128, 38)
 
 
 func tw(text: String, size: int, font: Font = null) -> float:
@@ -110,6 +113,60 @@ func draw_tile(rect: Rect2, tile: int, selected: bool = false, drawn: bool = fal
 		draw_circle(p, w * 0.036, C_CREAM)
 
 
+## 手牌与打出的长牌共用同一副字模，叠放时只显示露出的牌头。
+func draw_long_card(center: Vector2, size: Vector2, angle: float, tile: int, lift: float = 0.0,
+		selected: bool = false, drawn: bool = false, fan: bool = false, head_height: float = 0.0) -> void:
+	var w := size.x
+	var face := Rect2(-size * 0.5, size)
+	var radius := clampi(roundi(w * 0.07), 2, 6)
+	var shadow := Vector2(1 + lift * 8, 3 + lift * 12)
+	draw_set_transform(center + shadow, angle)
+	if lift > 0.0:
+		rrect(face.grow(1 + lift * 4), Color("08161023"), radius + 2)
+	rrect(face.grow(lift * 1.5), Color("08161048"), radius)
+	draw_set_transform(center, angle)
+	rrect(Rect2(face.position + Vector2(0, 2), size), Color("b9b5a7"), radius)
+	if selected:
+		rrect(face.grow(3), C_GOLD, radius + 2, Color("ac671c"), 1)
+	rrect(face, Color("fffef8"), radius, Color("e3dfd2"), 1)
+	if selected:
+		rrect(face, Color("ffcc4226"), radius, C_GOLD_DEEP, 2)
+	if drawn:
+		var dot := face.position + Vector2(10, 10)
+		draw_circle(dot, 5, C_INK_RED)
+		draw_circle(dot, 2, C_CREAM)
+	# 扇形朝握点收窄，牌头向左让出下一列覆盖的部分。
+	# 相邻的牌被抽走时，只露出下方的空白牌身，原牌头的字不移动、不放大。
+	var band := head_height if head_height > 0.0 else size.y
+	var head_width := minf(w, band * 0.94)
+	var offset := Vector2.ZERO
+	if fan:
+		head_width = minf(head_width, w * 0.68)
+		offset = Vector2(-w * 0.13, 0 if band < 70 else minf(24, band * 0.10))
+	var tip := (Vector2.UP * size.y * 0.5 + offset).rotated(angle)
+	_draw_card_stamp(center + tip, angle, head_width, tile, 1.0)
+	var reveal := smoothstep(0.79, 1.0, size.y / (w * LONG_RATIO))
+	if reveal > 0.0 and (not fan or is_equal_approx(size.y, w * LONG_RATIO)):
+		_draw_card_stamp(center - tip, angle + PI, head_width, tile, reveal)
+	draw_set_transform(Vector2.ZERO)
+
+
+func _draw_card_stamp(tip: Vector2, rotation: float, width: float, tile: int, alpha: float) -> void:
+	draw_set_transform(tip, rotation, Vector2.ONE * (width / 58.0))
+	var color := Color(LONG_INKS[tile % 3], alpha)
+	var ch := Rules.char_of(tile)
+	txt_outline_c(ch, 0, 55, 45, color, color, BRUSH)
+	if width >= 35:
+		txt_c(ch, 18, 15, 14, color, UI)
+	if _colorblind:
+		for i in tile % 3 + 1:
+			draw_circle(Vector2(-21 + i * 6, 9), 2, color)
+
+
+func draw_card_head(rect: Rect2, tile: int) -> void:
+	draw_long_card(rect.get_center(), rect.size, 0.0, tile)
+
+
 func draw_card_back(rect: Rect2) -> void:
 	rrect(Rect2(rect.position + Vector2(0, 2), rect.size), Color("15100b66"), 4)
 	draw_texture_rect(REVERSE, rect, false)
@@ -145,10 +202,9 @@ func draw_scene(opening: float = 0.0) -> void:
 	draw_texture_rect(FELT, Rect2(0, 144 + opening * 140, 1280, 576 - opening * 140), false)
 
 
-func draw_tray(wall: int) -> Rect2:
-	var tray := Rect2(576, 146, 128, 38)
+func draw_tray(wall: int) -> void:
+	var tray := TRAY_RECT
 	rrect(tray.grow(3), Color("2a180f"), 11, Color("815538"), 2)
 	rrect(tray, Color("602a20"), 8, Color("d8b273"), 1)
-	txt("牌墙", 598, 171, 16, C_CREAM)
-	txt_c(str(wall), 666, 173, 23, C_GOLD)
-	return tray
+	txt("牌墙", 598, tray.position.y + 25, 16, C_CREAM)
+	txt_c(str(wall), 666, tray.position.y + 27, 23, C_GOLD)

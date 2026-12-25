@@ -8,13 +8,19 @@ signal changed
 signal discard_made(value: int)
 signal discard_committed(hand_index: int)
 signal claim_made(choice: String)
+signal deal_prepared(opening_hand: Array[int])
 signal deal_made(seat: int, tile: int)
 
 const TURN_TIME := 20.0
 const CLAIM_TIME := 15.0
 const AI_THINK := 0.85
-const AI_ACTION := 0.45
-const DEAL_INTERVAL := 0.032
+const DISCARD_FLIGHT := 0.48
+const AI_DISCARD_FLIGHT := 0.32
+const DISCARD_HOLD := 0.16
+const OPENING_COUNT := 64
+const DEAL_SPEED := 2.0
+const DEAL_INTERVAL := 0.074 / DEAL_SPEED
+const DEAL_FLIGHT := DEAL_INTERVAL * Rules.SEATS
 
 const ME := Rules.ME
 const OPP := Rules.OPP
@@ -112,17 +118,31 @@ func start() -> void:
 
 ## 逐张发牌：本家与两位闲家轮流各领一张，本家 22 张、闲家各 21 张，共 64 张，牌墙剩 32 张。
 func _deal_cards(rid: int) -> void:
-	for i in 64:
+	# 按 pop_back 的顺序只预读本家的起始牌，牌墙和三家的实际发牌顺序不变。
+	var opening_hand: Array[int] = []
+	for i in range(ME, OPENING_COUNT, Rules.SEATS):
+		opening_hand.append(wall_tiles[-1 - i])
+	deal_prepared.emit(opening_hand)
+	var elapsed := 0.0
+	for i in OPENING_COUNT:
 		if rid != _run_id or not running:
 			return
-		var seat: int = i % 3
+		var seat: int = i % Rules.SEATS
 		var t: int = wall_tiles.pop_back()
 		wall = wall_tiles.size()
 		hands[seat].append(t)
 		hands[seat].sort()
 		deal_made.emit(seat, t)
 		changed.emit()
-		await _sleep(DEAL_INTERVAL)
+		# 每帧超出的时间留给下一张，避免低帧率下逐张累积延迟。最后一张完整落位再开局。
+		var interval := DEAL_FLIGHT if i == OPENING_COUNT - 1 else DEAL_INTERVAL
+		var duration := interval * sleep_scale
+		while elapsed < duration:
+			await get_tree().process_frame
+			if rid != _run_id or not running:
+				return
+			elapsed += get_process_delta_time()
+		elapsed -= duration
 
 
 func next_game() -> void:
@@ -554,7 +574,7 @@ func _run_game(rid: int) -> void:
 			drawn_tile = -1
 			selected_index = -1
 			_play_tile(ME, res)
-			await _sleep(0.36)
+			await _sleep(DISCARD_FLIGHT + DISCARD_HOLD)
 			if rid != _run_id:
 				return
 			# 两位闲家依次判断接胡 / 碰牌
@@ -604,7 +624,7 @@ func _run_game(rid: int) -> void:
 			return
 		var dd := _pick_discard(seat)
 		_play_tile(seat, dd)
-		await _sleep(AI_ACTION)
+		await _sleep(AI_DISCARD_FLIGHT + DISCARD_HOLD)
 		if rid != _run_id:
 			return
 		var other: int = 3 - seat  # 另一位闲家（两闲家座位 1 + 2 = 3）
