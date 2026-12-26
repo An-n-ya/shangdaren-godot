@@ -13,6 +13,8 @@ boot_splash/show_image=false
 
 window/size/viewport_width=1280
 window/size/viewport_height=720
+window/size/window_width_override.macos=1600
+window/size/window_height_override.macos=900
 window/size/resizable=true
 window/stretch/mode="canvas_items"
 window/stretch/aspect="keep"

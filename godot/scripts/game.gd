@@ -1,7 +1,7 @@
 class_name SdrGame
 extends Node
 ## 牌桌控制器。收集玩家和 AI 的选择，把同步引擎返回的事件交给视图，并安排演出时间。
-## 拆开成型组或有吃碰不选而过牌时二次确认，防误操作。
+## 有吃碰不选而过牌时二次确认，防误操作。
 
 signal changed
 signal turn_choice(choice: Dictionary)
@@ -21,6 +21,7 @@ const AI_THINK := 0.85
 const DISCARD_FLIGHT := 0.48
 const AI_DISCARD_FLIGHT := 0.32
 const DISCARD_HOLD := 0.16
+const DRAW_FLIGHT := 0.40
 const DEAL_SPEED := 2.0
 const DEAL_INTERVAL := 0.074 / DEAL_SPEED
 const DEAL_FLIGHT := DEAL_INTERVAL * Rules.SEATS
@@ -198,31 +199,7 @@ func request_discard(index: int) -> void:
 		return
 	if index < 0 or index >= hands[ME].size():
 		return
-	var tile: int = hands[ME][index]
-	var br: Variant = _break_reason(tile)
-	if br != null:
-		confirm = {
-			"title": "确认打出「%s」？" % Rules.char_of(tile),
-			"body": "这张「%s」属于已成型%s。拆开%s打出可能影响牌型，确定仍要打出？" % [Rules.char_of(tile), br[0], br[1]],
-			"confirm_label": "仍要打出",
-			"cancel_label": "取消，换一张",
-			"action": _do_confirm_discard.bind(index),
-		}
-		changed.emit()
-	else:
-		_emit_discard(index)
-
-
-func _break_reason(tile: int) -> Variant:
-	var hand: Array = hands[ME]
-	var c := hand.count(tile)
-	var r: int = tile / 3
-	var has_seq: bool = hand.count(r * 3) > 0 and hand.count(r * 3 + 1) > 0 and hand.count(r * 3 + 2) > 0
-	if has_seq and c == 1:
-		return ["原句「%s」" % Rules.round_name(tile), "原句"]
-	if c >= 3:
-		return ["克「%s」" % Rules.char_of(tile), "克"]
-	return null
+	_emit_discard(index)
 
 
 func _emit_discard(index: int) -> void:
@@ -280,11 +257,6 @@ func choose_claim(choice: String) -> void:
 			return
 	_claim_ticking = false
 	claim_made.emit(choice)
-
-
-func _do_confirm_discard(index: int) -> void:
-	confirm = null
-	_emit_discard(index)
 
 
 func _do_confirm_pass() -> void:
@@ -419,7 +391,7 @@ func _present(event: Dictionary) -> void:
 func _duration(event: Dictionary) -> float:
 	match event.kind:
 		"draw":
-			return 0.30 if event.seat == ME else AI_THINK
+			return DRAW_FLIGHT + 0.04 if event.seat == ME else AI_THINK
 		"discard":
 			return (DISCARD_FLIGHT if event.seat == ME else AI_DISCARD_FLIGHT) + DISCARD_HOLD
 		"chi", "peng":

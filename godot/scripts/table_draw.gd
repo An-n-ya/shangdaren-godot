@@ -116,15 +116,21 @@ func draw_tile(rect: Rect2, tile: int, selected: bool = false, drawn: bool = fal
 ## 手牌与打出的长牌共用同一副字模，叠放时只显示露出的牌头。
 func draw_long_card(center: Vector2, size: Vector2, angle: float, tile: int, lift: float = 0.0,
 		selected: bool = false, drawn: bool = false, fan: bool = false, head_height: float = 0.0) -> void:
+	draw_long_card_at(Transform2D(angle, center), size, tile, lift, selected, drawn, fan, head_height)
+
+
+## 牌身与两端字印共用局部坐标。
+func draw_long_card_at(frame: Transform2D, size: Vector2, tile: int, lift: float = 0.0,
+		selected: bool = false, drawn: bool = false, fan: bool = false, head_height: float = 0.0) -> void:
 	var w := size.x
 	var face := Rect2(-size * 0.5, size)
 	var radius := clampi(roundi(w * 0.07), 2, 6)
 	var shadow := Vector2(1 + lift * 8, 3 + lift * 12)
-	draw_set_transform(center + shadow, angle)
+	draw_set_transform_matrix(frame.translated(shadow))
 	if lift > 0.0:
 		rrect(face.grow(1 + lift * 4), Color("08161023"), radius + 2)
 	rrect(face.grow(lift * 1.5), Color("08161048"), radius)
-	draw_set_transform(center, angle)
+	draw_set_transform_matrix(frame)
 	rrect(Rect2(face.position + Vector2(0, 2), size), Color("b9b5a7"), radius)
 	if selected:
 		rrect(face.grow(3), C_GOLD, radius + 2, Color("ac671c"), 1)
@@ -143,16 +149,16 @@ func draw_long_card(center: Vector2, size: Vector2, angle: float, tile: int, lif
 	if fan:
 		head_width = minf(head_width, w * 0.68)
 		offset = Vector2(-w * 0.13, 0 if band < 70 else minf(24, band * 0.10))
-	var tip := (Vector2.UP * size.y * 0.5 + offset).rotated(angle)
-	_draw_card_stamp(center + tip, angle, head_width, tile, 1.0)
+	var tip := Vector2.UP * size.y * 0.5 + offset
+	_draw_card_stamp(frame.translated_local(tip), head_width, tile, 1.0)
 	var reveal := smoothstep(0.79, 1.0, size.y / (w * LONG_RATIO))
 	if reveal > 0.0 and (not fan or is_equal_approx(size.y, w * LONG_RATIO)):
-		_draw_card_stamp(center - tip, angle + PI, head_width, tile, reveal)
+		_draw_card_stamp(frame.translated_local(-tip).rotated_local(PI), head_width, tile, reveal)
 	draw_set_transform(Vector2.ZERO)
 
 
-func _draw_card_stamp(tip: Vector2, rotation: float, width: float, tile: int, alpha: float) -> void:
-	draw_set_transform(tip, rotation, Vector2.ONE * (width / 58.0))
+func _draw_card_stamp(frame: Transform2D, width: float, tile: int, alpha: float) -> void:
+	draw_set_transform_matrix(frame.scaled_local(Vector2.ONE * (width / 58.0)))
 	var color := Color(LONG_INKS[tile % 3], alpha)
 	var ch := Rules.char_of(tile)
 	txt_outline_c(ch, 0, 55, 45, color, color, BRUSH)
@@ -182,16 +188,18 @@ func draw_coin(center: Vector2, radius: float, label: String, lacquer: Color, ac
 	txt_c(label, center.x, center.y + size * 0.34, size, C_GOLD if accent else C_CREAM, BRUSH)
 
 
-func draw_lacquer_button(rect: Rect2, label: String, size: int) -> void:
-	rrect(Rect2(rect.position + Vector2(0, 4), rect.size), Color("190e0980"), 12)
-	rrect(rect, Color("79281a"), 12, Color("e7be78"), 2)
-	rrect(rect.grow(-4), Color("a43521"), 8, Color("e7be78"), 1)
+func draw_lacquer_button(rect: Rect2, label: String, size: int, opacity := 1.0) -> void:
+	var tint := Color(1, 1, 1, opacity)
+	var trim := Color("e7be78") * tint
+	rrect(Rect2(rect.position + Vector2(0, 4), rect.size), Color("190e0980") * tint, 12)
+	rrect(rect, Color("79281a") * tint, 12, trim, 2)
+	rrect(rect.grow(-4), Color("a43521") * tint, 8, trim, 1)
 	for side in [-1, 1]:
 		var c := rect.get_center() + Vector2(side * (rect.size.x * 0.5 - 25), 0)
 		draw_set_transform(c, PI * 0.25)
-		rrect(Rect2(-4, -4, 8, 8), Color.TRANSPARENT, 1, C_GOLD, 1)
+		rrect(Rect2(-4, -4, 8, 8), Color.TRANSPARENT, 1, C_GOLD * tint, 1)
 	draw_set_transform(Vector2.ZERO)
-	txt_c(label, rect.get_center().x, rect.get_center().y + size * 0.34, size, Color("fff1ca"), BRUSH)
+	txt_c(label, rect.get_center().x, rect.get_center().y + size * 0.34, size, Color("fff1ca") * tint, BRUSH)
 
 
 ## 远景只占桌沿以上的画幅。渐暗上下边缘，让 HUD 和近处牌面更清晰。
@@ -202,9 +210,10 @@ func draw_scene(opening: float = 0.0) -> void:
 	draw_texture_rect(FELT, Rect2(0, 144 + opening * 140, 1280, 576 - opening * 140), false)
 
 
-func draw_tray(wall: int) -> void:
+func draw_tray(wall: int, opacity := 1.0) -> void:
 	var tray := TRAY_RECT
-	rrect(tray.grow(3), Color("2a180f"), 11, Color("815538"), 2)
-	rrect(tray, Color("602a20"), 8, Color("d8b273"), 1)
-	txt("牌墙", 598, tray.position.y + 25, 16, C_CREAM)
-	txt_c(str(wall), 666, tray.position.y + 27, 23, C_GOLD)
+	var tint := Color(1, 1, 1, opacity)
+	rrect(tray.grow(3), Color("2a180f") * tint, 11, Color("815538") * tint, 2)
+	rrect(tray, Color("602a20") * tint, 8, Color("d8b273") * tint, 1)
+	txt("牌墙", 598, tray.position.y + 25, 16, C_CREAM * tint)
+	txt_c(str(wall), 666, tray.position.y + 27, 23, C_GOLD * tint)

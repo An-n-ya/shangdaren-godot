@@ -41,7 +41,8 @@ const SHARE_RECT := Rect2(304, 596, 110, 50)
 const NEXT_RECT := Rect2(898, 591, 244, 60)
 const START_RECT := Rect2(484, 508, 312, 78)
 const RULES_RECT := Rect2(547, 604, 186, 58)
-const OPENING_DURATION := 0.46
+const OPENING_DURATION := 0.88
+const TITLE_CARD_SIZE := Vector2(96, 96 * LONG_RATIO)
 const DEAL_BACK_FLY := 0.18 / SdrGame.DEAL_SPEED
 const DEAL_ALIGN := 0.52
 const CLAIM_FLY := 0.34
@@ -149,7 +150,7 @@ func _on_changed() -> void:
 	queue_redraw()
 
 
-# 同字牌可能已被手动分到不同列。只在确认出牌后移除实际点击的那一张。
+# 同字牌可能已被手动分到不同列。提交出牌动作时移除实际点击的那一张。
 func _on_discard_committed(index: int) -> void:
 	if _release != null and _release.index == index:
 		_release.committed = true
@@ -229,6 +230,7 @@ func _can_drag_hand() -> bool:
 	return (screen == "table" and game != null and game.my_turn and game.result == null
 		and not hide_result and game.confirm == null and game.pending_claim == null
 		and not game.can_self_hu and not _deal_active and not game.dealing
+		and not _draw_in_flight()
 		and not _show_settings and not _show_rules)
 
 
@@ -470,18 +472,15 @@ func _draw() -> void:
 	_hot.clear()
 	var in_game := screen == "table"
 	var t := clampf((_time - _opening_t) / OPENING_DURATION, 0, 1) if screen == "opening" else 0.0
-	draw_scene(0.0 if in_game else 1.0 - smoothstep(0, 1, t))
+	draw_scene(0.0 if in_game else 1.0 - smoothstep(0.16, 0.94, t))
 	if in_game:
 		# 用上一帧的手牌位置创建动画，再更新这帧的手牌布局。
 		if game.focus != null and game.focus.seq != _focus_seq_seen:
 			_focus_seq_seen = game.focus.seq
 			_focus_t = _time
 			_build_fx()
-		_draw_topbar()
+		_draw_table_panels()
 		draw_tray(game.wall)
-		_draw_player(Rules.ME, Rect2(24, 646, 54, 54), Color("a04a2c"))
-		_draw_player(Rules.OPP, AVATAR_RECT, Color("435369"))
-		_draw_player(Rules.OPP2, AVATAR2_RECT, Color("386858"))
 		_draw_seat_melds(Rules.ME)
 		_draw_seat_melds(Rules.OPP)
 		_draw_seat_melds(Rules.OPP2)
@@ -520,9 +519,18 @@ func _draw() -> void:
 		txt_c(_toast, 640, 693, 14, Color(1, 1, 1, a))
 
 
-func _draw_topbar() -> void:
+func _draw_table_panels(enter := 1.0) -> void:
+	var remaining := 1.0 - enter
+	draw_set_transform(Vector2.UP * 52 * remaining)
 	rrect(Rect2(503, 12, 274, 36), PANEL, 18, TRIM, 1)
-	txt_c("恩施绍胡  ·  练习场    第 %d / %d 局" % [game.game_no, game.rules.config.games_per_room], 640, 36, 17, C_CREAM)
+	txt_c("绍胡  ·  练习场    第 %d / %d 局" % [game.game_no, game.rules.config.games_per_room], 640, 36, 17, C_CREAM)
+	draw_set_transform(Vector2.DOWN * 86 * remaining)
+	_draw_player(Rules.ME, Rect2(24, 646, 54, 54), Color("a04a2c"))
+	draw_set_transform(Vector2.RIGHT * 190 * remaining)
+	_draw_player(Rules.OPP, AVATAR_RECT, Color("435369"))
+	draw_set_transform(Vector2.LEFT * 190 * remaining)
+	_draw_player(Rules.OPP2, AVATAR2_RECT, Color("386858"))
+	draw_set_transform(Vector2.ZERO)
 
 
 func _draw_player(seat: int, av: Rect2, tint: Color) -> void:
@@ -557,6 +565,8 @@ func _draw_player(seat: int, av: Rect2, tint: Color) -> void:
 func _draw_side_buttons() -> void:
 	rrect(SETTINGS_RECT, PANEL, 10, TRIM, 1)
 	txt_c("设置", SETTINGS_RECT.get_center().x, 36, 16, C_CREAM)
+	if screen == "opening":
+		return
 	_add_hot(SETTINGS_RECT, func():
 		if not _show_rules:
 			_show_settings = not _show_settings)
@@ -725,10 +735,22 @@ func _draw_hand() -> void:
 	var new_cache: Dictionary = {}
 	var next_index: Dictionary = {}
 	var deal := _deal_progress()
+	var draw_flying := _draw_in_flight()
+	var draw_index := -1
+	if draw_flying and _drawn_col != null:
+		# 引擎手牌按字序存放，同字牌通过列顺序区分。找出本次插入的那一个下标。
+		draw_index = hand.find(game.drawn_tile)
+		for col in cols:
+			if is_same(col, _drawn_col):
+				break
+			draw_index += col.count(game.drawn_tile)
 	var column_start := 0
 	var spacing := 1.0
 	if _fx != null and _fx.kind == "discard" and _fx.seat == Rules.ME and _fx.fan == _fan_hand:
 		spacing = smoothstep(0.30, 0.74, _fx_progress())
+	elif draw_flying and _fx.fan == _fan_hand:
+		# 飞到牌列之前，已有的手牌平滑让出插入位置。
+		spacing = smoothstep(0.0, DEAL_ALIGN, _fx_progress())
 	for ci in cols.size():
 		var col: Array = cols[ci]
 		var layout := _column_layout(ci, cols.size())
@@ -755,8 +777,10 @@ func _draw_hand() -> void:
 			var idx := indices[row]
 			var local := _hand_rect(layout.area, row, col.size(), selected_row)
 			var pose := frame
-			if spacing < 1.0 and _fx.before.has(idx):
-				var old: Dictionary = _fx.before[idx]
+			var incoming := draw_flying and row == drawn_row
+			var old_idx := idx - int(draw_flying and idx > draw_index)
+			if not incoming and spacing < 1.0 and _fx.before.has(old_idx):
+				var old: Dictionary = _fx.before[old_idx]
 				var old_rect: Rect2 = old.local_rect
 				pose = old.pose.interpolate_with(frame, spacing)
 				local = Rect2(old_rect.position.lerp(local.position, spacing), old_rect.size.lerp(local.size, spacing))
@@ -773,6 +797,11 @@ func _draw_hand() -> void:
 				"local_rect": local, "col": ci, "row": row, "index": idx,
 				"pose": pose, "selected": row == selected_row, "drawn": row == drawn_row}
 			_hand_slots.append(slot)
+			if incoming:
+				# 飞行中只绘制一张长牌，落位后才画入牌叠并显示红点。
+				_fx.target = slot
+				show_body = true
+				continue
 			if deal < 1.0 and order == _incoming.count:
 				_incoming.target = slot
 				show_body = true
@@ -781,7 +810,7 @@ func _draw_hand() -> void:
 				show_body = true
 				continue
 			pile.append(slot)
-			if not _fan_hand and game.my_turn and not game.can_self_hu:
+			if not _fan_hand and game.my_turn and not game.can_self_hu and not draw_flying:
 				_add_hot(local.grow_individual(0, 6, 0, 6), game.tap_card.bind(idx))
 		_draw_hand_column(pile, layout.area.end.y, show_body)
 		column_start += col.size()
@@ -822,10 +851,6 @@ func _draw_curve_arrow(from: Vector2, to: Vector2, col: Color) -> void:
 
 
 func _draw_drag_fx() -> void:
-	if _release != null and game.confirm != null:
-		var held: Dictionary = _release.pose
-		draw_long_card(held.center, held.size, held.angle, _release.tile, held.lift)
-		return
 	if _drag == null:
 		return
 	var pos: Vector2 = _drag.pos
@@ -865,7 +890,7 @@ func _draw_drag_fx() -> void:
 
 
 func _draw_actions() -> void:
-	if _deal_active or (game.pending_claim == null and not game.can_self_hu):
+	if _deal_active or _draw_in_flight() or (game.pending_claim == null and not game.can_self_hu):
 		return
 	var self_draw := game.pending_claim == null
 	var options: Array = ["self"] if self_draw else game.pending_claim.options
@@ -906,34 +931,76 @@ func _start_opening() -> void:
 	_hot.clear()
 
 
-func _draw_ready(t: float) -> void:
-	# 三张题字牌翻面后合到牌墩，翻转时保持卡面与字形同步。
-	for i in [0, 2, 1]:
-		var direction: int = i - 1
-		var p := smoothstep(0.04 * i, 0.92 + 0.04 * i, t)
-		var c := Vector2(640 + direction * 157, 256 + abs(direction) * 24)
-		c = c.lerp(Vector2(640, 159), p)
-		var zoom := lerpf(1.0, 0.19, p)
-		var flip := cos(PI * p)
-		draw_set_transform(c, direction * 0.19 * (1.0 - p), Vector2(maxf(0.015, absf(flip)), 1) * zoom)
-		var rect := Rect2(-80, -112, 160, 224)
-		if flip > 0:
-			draw_tile(rect, i)
-			if i == 2:
-				rrect(Rect2(24, 69, 39, 24), C_INK_RED, 3)
-				txt_c("恩施", 43, 87, 17, C_CREAM, BRUSH)
-		else:
-			draw_card_back(rect)
+## 三张牌围绕同一个握点扇开。收齐后一起沿弧线送到牌墙，全程保持长牌比例。
+func _title_card_pose(i: int, t: float) -> Transform2D:
+	var side := i - 1
+	var delay := 0.05 if side > 0 else 0.0
+	var open := smoothstep(0.0, 0.12, t) * (1.0 - smoothstep(0.12, 0.32, t))
+	var close := smoothstep(0.10 + delay, 0.44 + delay, t)
+	var spread := side * (0.35 + 0.032 * open) * (1.0 - close)
+	var grip := Vector2(0, 250)
+	var offset := grip - grip.rotated(spread)
+	# 合拢后保留微小的纸边，三张牌仍有层次。
+	offset += Vector2(side * 2, absi(side) * 3) * close
+	var travel := smoothstep(0.43, 0.94, t)
+	var lift := smoothstep(0.12, 0.45, t) * (1.0 - travel)
+	var center := Vector2(640, 228 - 5 * open + 14 * lift).lerp(TRAY_RECT.get_center(), travel)
+	center += Vector2(-46, 12) * sin(PI * travel)
+	var angle := PI * 0.5 * travel - 0.08 * lift
+	var zoom := lerpf(1.0 + 0.025 * lift, (TRAY_RECT.size.x - 8) / TITLE_CARD_SIZE.y, travel)
+	var stack := Transform2D(angle, Vector2.ONE * zoom, 0.0, center)
+	return stack * Transform2D(spread, offset)
+
+
+func _draw_title_card(i: int, t: float) -> void:
+	var frame := _title_card_pose(i, t)
+	var face := Rect2(-TITLE_CARD_SIZE * 0.5, TITLE_CARD_SIZE)
+	var lift := smoothstep(0.09, 0.46, t) * (1.0 - smoothstep(0.54, 0.92, t))
+	draw_set_transform_matrix(frame)
+	var paper := StyleBoxFlat.new()
+	paper.bg_color = Color("d5b57f")
+	paper.set_corner_radius_all(5)
+	paper.shadow_color = Color("180f0959")
+	paper.shadow_size = roundi(9 + 8 * lift)
+	paper.shadow_offset = Vector2(2, 5 + 7 * lift)
+	draw_style_box(paper, face)
+	rrect(face.grow(-1), Color("fff4d8"), 4)
+	# 从同一幅账纸山水依次裁出三段，展开时形成连景。
+	var region := Rect2(1140 + i * 210, 32, 210, 852)
+	draw_texture_rect_region(PAPER, face.grow(-3), region)
+	var brass := Color("af7b38bc")
+	rrect(face.grow(-6), Color.TRANSPARENT, 2, brass, 1)
+	for side in [-1, 1]:
+		draw_line(Vector2(side * 8, -146), Vector2(side * 25, -146), brass, 1.0, true)
+	draw_set_transform_matrix(frame.translated_local(Vector2(0, -146)).rotated_local(PI * 0.25))
+	rrect(Rect2(-3, -3, 6, 6), brass, 1)
+	draw_set_transform_matrix(frame)
+	txt_c(Rules.char_of(i), 0, -26, 78, LONG_INKS[i].darkened(0.18), BRUSH)
 	draw_set_transform(Vector2.ZERO)
+
+
+func _draw_ready(t: float) -> void:
+	if t > 0.62:
+		_draw_table_panels(smoothstep(0.62, 1.0, t))
+	for i in [0, 2, 1]:
+		_draw_title_card(i, t)
+	if t > 0.86:
+		draw_tray(Rules.CHARS.length() * game.rules.config.copies_per_tile, smoothstep(0.86, 0.99, t))
+	var fade := smoothstep(0.0, 0.26, t)
+	if fade < 1.0:
+		var dy := 24.0 * fade
+		var tint := Color(1, 1, 1, 1.0 - fade)
+		for x in [456, 748]:
+			rrect(Rect2(x, 464 + dy, 76, 1), TRIM * tint, 0)
+		txt_c("绍胡  ·  三人练习", 640, 472 + dy, 22, C_CREAM * tint)
+		draw_lacquer_button(Rect2(START_RECT.position + Vector2.DOWN * dy, START_RECT.size),
+			"开始对局", 36, tint.a)
+		txt_c("玩法说明", 640, 638 + dy, 20, C_CREAM * tint)
+		rrect(Rect2(598, 648 + dy, 84, 1), TRIM * tint, 0)
 	if screen == "opening":
+		_draw_side_buttons()
 		return
-	for x in [424, 765]:
-		rrect(Rect2(x, 462, 91, 1), TRIM, 0)
-	txt_c("恩施绍胡  ·  三人练习", 640, 470, 22, C_CREAM)
-	draw_lacquer_button(START_RECT, "开始对局", 36)
 	_add_hot(START_RECT, _start_opening)
-	txt_c("玩法说明", 640, 638, 20, C_CREAM)
-	rrect(Rect2(598, 648, 84, 1), TRIM, 0)
 	_add_hot(RULES_RECT, func():
 		_rules_from_settings = false
 		_show_rules = true)
@@ -1035,7 +1102,7 @@ func _rules_text() -> String:
 		"精牌：%s 每张明 %s 胡、暗 %s 胡，与句克分相加。" % ["、".join(cfg.jing_rounds.map(func(r): return Rules.ROUND_NAMES[r])), _hu_text(cfg.exposed_jing_hu), _hu_text(cfg.concealed_jing_hu)] if not cfg.jing_rounds.is_empty() else "仅标记的荤轮计句克分；对子不计胡。",
 		"起胡：庄家至少 %d 胡，闲家至少 %d 胡。胡息即结算总分。" % [game.threshold(Rules.ME), game.threshold(Rules.OPP)],
 		"吃碰：%s，%s。胡优先于碰，碰优先于吃。吃碰后出一张，当轮不可胡。" % [chi if cfg.allow_chi else "不可吃", peng],
-		"防误：拆开已成型原句或克、或有吃碰不选而过牌时，会弹窗二次确认。",
+		"防误：有吃碰不选而过牌时，会弹窗二次确认。",
 		"出牌：按住手牌拖过虚线松手，或点选后再次点击。新摸的牌左上角有红点。",
 		"理牌：在虚线下方把牌拖到可凑成原句的列，每列最多 4 张。",
 		"计时：出牌 %d 秒，吃碰胡确认 %d 秒，超时自动处理。" % [SdrGame.TURN_TIME, SdrGame.CLAIM_TIME],
@@ -1048,7 +1115,7 @@ func _draw_rules() -> void:
 	draw_rect(Rect2(0, 0, 1280, 720), Color(0, 0, 0, 0.5))
 	rrect(Rect2(240, 46, 800, 628), Color("102a26"), 16, C_GOLD_DEEP, 2)
 	rrect(Rect2(240, 46, 800, 54), Color("1c4039"), 16)
-	txt_c("规则速查 · 恩施上大人", 640, 81, 21, C_CREAM)
+	txt_c("规则速查 · 上大人", 640, 81, 21, C_CREAM)
 	var body := _rules_text()
 	draw_multiline_string(UI, Vector2(282, 140), body, HORIZONTAL_ALIGNMENT_LEFT, 716, 15, -1, Color(0.94, 0.91, 0.84))
 	var rounds := Rules.ROUND_NAMES
@@ -1197,11 +1264,17 @@ func _fx_progress() -> float:
 	if _fx == null:
 		return 1.0
 	var dur := CLAIM_FLY
-	if _fx.kind == "discard":
+	if _fx.kind == "draw":
+		dur = maxf(0.001, SdrGame.DRAW_FLIGHT * game.sleep_scale)
+	elif _fx.kind == "discard":
 		dur = SdrGame.DISCARD_FLIGHT if _fx.seat == Rules.ME else SdrGame.AI_DISCARD_FLIGHT
 		if _fx.release != null:
 			dur = 0.28
 	return clamp((_time - _focus_t) / dur, 0.0, 1.0)
+
+
+func _draw_in_flight() -> bool:
+	return _fx != null and _fx.kind == "draw" and _fx_progress() < 1.0
 
 
 func _fx_hides_meld(seat: int, mi: int) -> bool:
@@ -1231,8 +1304,13 @@ func _build_fx() -> void:
 	var kind: String = game.focus.kind
 	var tile: int = int(game.focus.tile)
 	var seat: int = int(game.focus.seat) if game.focus.has("seat") else Rules.ME
-	# 无人吃碰后的摸牌直接入手，只给出牌和实际吃碰创建移动动画。
-	if kind == "discard":
+	# 只有本家摸牌播放从牌墙入手的动画，对手摸牌保持静默。
+	if kind == "draw" and seat == Rules.ME:
+		var before := {}
+		for slot in _hand_slots:
+			before[slot.index] = slot
+		_fx = {"kind": "draw", "tile": tile, "seat": seat, "fan": _fan_hand, "before": before}
+	elif kind == "discard":
 		var from_rect: Rect2
 		if seat == Rules.ME:
 			var arr: Array = _hand_cache.get(tile, [])
@@ -1331,7 +1409,11 @@ func _draw_action_fx() -> void:
 	if _fx == null or game.result != null or hide_result:
 		return
 	var p := _fx_progress()
-	if _fx.kind == "discard":
+	if _fx.kind == "draw":
+		if p < 1.0 and _fx.has("target"):
+			var slot: Dictionary = _fx.target
+			_draw_moving_card(_deal_pose(slot.pull_rect, slot.pose.get_rotation(), p), _fx.tile)
+	elif _fx.kind == "discard":
 		var pose := _release_pose(_fx.release, p) if _fx.release != null else _discard_pose(_fx.from, _fx.angle, _fx.seat, p)
 		_draw_moving_card(pose, _fx.tile)
 	else:
@@ -1593,10 +1675,10 @@ func _run_demo(demo: String, shot: String) -> void:
 			await get_tree().process_frame
 		await get_tree().create_timer(0.3).timeout
 		game.confirm = {
-			"title": "确认打出「大」？",
-			"body": "这张「大」属于已成型原句「上大人」。拆开原句打出可能影响牌型，确定仍要打出？",
-			"confirm_label": "仍要打出",
-			"cancel_label": "取消，换一张",
+			"title": "确认过牌？",
+			"body": "你有「大」可吃成原句，有口不抵，确定要过牌吗？",
+			"confirm_label": "仍要过",
+			"cancel_label": "重新选择",
 			"action": Callable(),
 		}
 	if shot != "":

@@ -28,6 +28,7 @@ func _initialize() -> void:
 	await _frames(3)
 	var v = scene
 	_check_zones(v)
+	_check_title_cards(v)
 	_check_long_card(v)
 	await _check_deal(v)
 	await _check_grip(v)
@@ -67,11 +68,7 @@ func _initialize() -> void:
 	var visible_before: int = v._hand_slots.size()
 	v._handle_tap(hand_rect.get_center())
 	await _frames(2)
-	if v.game.confirm != null:
-		visible_before = v._hand_slots.size()
-		v._handle_tap(Vector2(763, 448))
-		await _frames(2)
-	_check(v.game.hands[0].size() == before - 1, "再点一次打出手牌")
+	_check(v.game.hands[0].size() == before - 1 and v.game.confirm == null, "再点一次直接打出手牌")
 	_check(v._fx != null and v._fx.kind == "discard" and v._fx.from == selected and v._fx.before.size() == visible_before - 1,
 		"长牌从选中的牌位抽出，其余手牌保留合拢前的位置")
 
@@ -223,6 +220,35 @@ func _check_deal(v) -> void:
 	v._set_grip(false)
 
 
+func _check_title_cards(v) -> void:
+	var size: Vector2 = v.TITLE_CARD_SIZE
+	var face := Rect2(-size * 0.5, size)
+	var bounds := Rect2(0, 0, 1280, 454)
+	var fits := true
+	var rigid := true
+	var stacked := true
+	var docked := true
+	var letters: Array[Rect2] = []
+	for i in 3:
+		var start: Transform2D = v._title_card_pose(i, 0.0)
+		var stack: Transform2D = v._title_card_pose(i, 0.5)
+		var end: Transform2D = v._title_card_pose(i, 1.0)
+		var letter := start * Rect2(-39, -96, 78, 78)
+		for previous in letters:
+			fits = fits and not previous.intersects(letter)
+		letters.append(letter)
+		var middle: Transform2D = v._title_card_pose(1, 0.5)
+		stacked = stacked and stack.origin.distance_to(middle.origin) < 4.0 and stack.x.is_equal_approx(middle.x)
+		docked = docked and v.TRAY_RECT.encloses(end * face) and is_equal_approx(end.get_rotation(), PI * 0.5)
+		for step in 101:
+			var frame: Transform2D = v._title_card_pose(i, step / 100.0)
+			fits = fits and bounds.encloses(frame * face)
+			rigid = rigid and is_equal_approx(frame.x.length(), frame.y.length()) and frame.determinant() > 0.0
+	_check(rigid and is_equal_approx(size.y / size.x, v.LONG_RATIO), "开场全程保持长牌比例，牌面不挤压翻转")
+	_check(fits, "三张题字牌展开时字迹互不遮挡，全程不越界")
+	_check(stacked and docked, "三张长牌先收齐，再一起横向落入发牌起点")
+
+
 func _check_long_card(v) -> void:
 	var origin := Rect2(376, 596, 60, 84)
 	var start: Dictionary = v._discard_pose(origin, 0.0, Rules.ME, 0.0)
@@ -321,9 +347,9 @@ func _check_grip(v) -> void:
 	_check(v._discard_origin == selected and v._hand_cols[0] == [0, 1, 2], "扇形再次点选从原位出牌")
 
 	v._demo_base()
-	v.game.my_turn = true
 	v.game.hands[0] = [0, 1, 2, 3, 6, 9, 12, 15, 18]
 	v._hand_cols = [[1, 2], [3], [6], [9], [12], [15], [18], [0]]
+	v.game._run_game(v.game._run_id)
 	await _frames(2)
 	var src: Vector2 = v._hand_slots.back().rect.get_center()
 	var dest: Vector2 = v._hand_slots[0].rect.get_center()
@@ -338,9 +364,9 @@ func _check_grip(v) -> void:
 	v._on_pointer_move(Vector2(640, 220))
 	await _frames(2)
 	v._on_pointer_up(Vector2(640, 220))
-	_check(v.game.confirm != null, "扇形划出虚线拆句仍需确认")
-	v.game.cancel_confirm()
 	await _frames(2)
+	_check(v.game.confirm == null and v.game.river.back() == 0
+		and v._hand_cols[0] == [1, 2], "扇形划出虚线直接拆句出牌")
 	var grouped: Array = v._hand_cols.duplicate(true)
 	v._handle_tap(v.SETTINGS_RECT.get_center())
 	await _frames(2)
@@ -468,7 +494,28 @@ func _check_draws(v) -> void:
 		v.game._present(v.game.engine.step())
 		await _frames(2)
 		_check(slots.map(func(s): return s.tile) == [0, 1, 1, 2]
-			and slots.filter(func(s): return s.drawn) == [slots[1]], grip + "摸大直接显示上大大人，只标记上面的大")
+			and slots.filter(func(s): return s.drawn) == [slots[1]], grip + "摸大插入上方的同字位置")
+		_check(v._draw_in_flight() and v._fx.target == slots[1] and not slots[1].has("face_rect")
+			and slots[2].has("face_rect"), grip + "飞行时新牌未画入牌叠，旧的大仍显示")
+		var target: Rect2 = slots[1].pull_rect
+		var angle: float = slots[1].pose.get_rotation()
+		var start: Dictionary = v._deal_pose(target, angle, 0.0)
+		var middle: Dictionary = v._deal_pose(target, angle, 0.8)
+		var end: Dictionary = v._deal_pose(target, angle, 1.0)
+		_check(start.center.is_equal_approx(v.TRAY_RECT.get_center()) and middle.has("edge")
+			and middle.size == end.size and is_equal_approx(end.size.y / end.size.x, v.LONG_RATIO),
+			grip + "长牌从牌墙飞出，再等比例插入手牌")
+		v.game.my_turn = true
+		_check(not v._can_drag_hand(), grip + "摸牌飞行时不能点选或拖出手牌")
+		v._focus_t = v._time - SdrGame.DRAW_FLIGHT * 0.72
+		await _frames(2)
+		_check(v._pull_mask.visible and v._pull_face.tile == 1 and v._pull_face.pose.has("edge"),
+			grip + "插入途中牌尾有正确遮挡")
+		await create_timer(SdrGame.DRAW_FLIGHT).timeout
+		await _frames(2)
+		_check(not v._draw_in_flight() and not v._pull_mask.visible and v._can_drag_hand()
+			and slots[1].has("face_rect") and slots.filter(func(s): return s.drawn) == [slots[1]],
+			grip + "落位后上大大人全部可见，新大带红点并可操作")
 	v._set_grip(false)
 	v._demo_base()
 	v._hand_cols = [[0, 2], [1, 2]]
@@ -495,8 +542,10 @@ func _check_draws(v) -> void:
 		v.game._present(v.game.engine.step(passes))
 		v.game._present(v.game.engine.step())
 		await _frames(2)
+		var own_draw := (seat + 1) % Rules.SEATS == Rules.ME
 		_check(v.game.river.back() == 23 and v.game.focus.kind == "draw"
-			and v._fx == null and not v._pull_mask.visible, "座位 %d 出牌无人吃碰，下家摸牌无飞行动画" % seat)
+			and (v._draw_in_flight() if own_draw else v._fx == null),
+			"座位 %d 出牌无人吃碰，弃牌留在牌河，仅本家摸牌有入手动画" % seat)
 
 	for kind in ["chi", "peng"]:
 		v._demo_base()
@@ -537,7 +586,7 @@ func _check_duplicates(v) -> void:
 	v._demo_base()
 	v.game.hands[0] = [0, 0, 0, 1, 2]
 	v._hand_cols = [[0, 0], [0, 1, 2]]
-	v.game.my_turn = true
+	v.game._run_game(v.game._run_id)
 	await _frames(3)
 	var src: Rect2 = v._hand_slots[0].rect
 	var dst := Vector2(640, 220)
@@ -545,16 +594,20 @@ func _check_duplicates(v) -> void:
 	v._on_pointer_move(dst)
 	await _frames(2)
 	v._on_pointer_up(dst)
-	_check(v.game.confirm != null and v._release != null, "拖动重复牌拆克时保留长牌等待确认")
-	v.game.cancel_confirm()
 	await _frames(2)
-	_check(v._release == null and v._hand_cols == [[0, 0], [0, 1, 2]], "取消后长牌归位且不影响分组")
-	v._on_pointer_down(src.get_center())
-	v._on_pointer_move(dst)
+	_check(v.game.confirm == null and v.game.river.back() == 0
+		and v._hand_cols == [[0], [0, 1, 2]] and v._fx.release != null, "拖动重复牌拆克时直接从松手位置出牌")
+	v._demo_base()
+	v.game.hands[0] = [3, 3, 3, 6]
+	v.game._run_game(v.game._run_id)
 	await _frames(2)
-	v._on_pointer_up(dst)
-	v.game.resolve_confirm()
-	_check(v._hand_cols == [[0], [0, 1, 2]] and v._discard_origin == src, "确认后从拖拽起点出牌")
+	var point: Vector2 = v._hand_slots[0].rect.get_center()
+	v._handle_tap(point)
+	await _frames(2)
+	v._handle_tap(point)
+	await _frames(2)
+	_check(v.game.confirm == null and v.game.river.back() == 3
+		and v.game.hands[0] == [3, 3, 6], "点选暗克再点一次直接出牌")
 
 
 func _check_claims(v) -> void:
