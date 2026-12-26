@@ -8,6 +8,7 @@ var rules: Rules
 var hands: Array = [[], [], []]
 var melds: Array = [[], [], []]
 var river: Array[int] = []
+var river_seats: Array[int] = []  # 与 river 同步，吃碰打断轮序时仍能定位出牌人。
 var wall_tiles: Array = []
 var phase := Phase.IDLE
 var current_seat := Rules.ME
@@ -30,6 +31,7 @@ func start(deck: Array = []) -> bool:
 	hands = [[], [], []]
 	melds = [[], [], []]
 	river.clear()
+	river_seats.clear()
 	wall_tiles = deck.duplicate()
 	if deck.is_empty():
 		for t in Rules.CHARS.length():
@@ -49,6 +51,7 @@ func fork():
 	branch.hands = hands.duplicate(true)
 	branch.melds = melds.duplicate(true)
 	branch.river = river.duplicate()
+	branch.river_seats = river_seats.duplicate()
 	branch.wall_tiles = wall_tiles.duplicate()
 	branch.phase = phase
 	branch.current_seat = current_seat
@@ -197,6 +200,7 @@ func _resolve(actions: Array) -> Dictionary:
 		phase = Phase.DRAW
 		return {"kind": "pass"}
 	var tile: int = river.pop_back()
+	river_seats.pop_back()
 	current_seat = best.seat
 	for t in best.pair:
 		hands[current_seat].erase(t)
@@ -242,5 +246,6 @@ func step(actions: Array = []) -> Dictionary:
 		return {"kind": "pass"}
 	hands[current_seat].erase(chosen.tile)
 	river.append(chosen.tile)
+	river_seats.append(current_seat)
 	phase = Phase.CLAIM
 	return {"kind": "discard", "seat": current_seat, "tile": chosen.tile}

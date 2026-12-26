@@ -63,6 +63,7 @@ func _check_priorities() -> void:
 	engine.phase = Phase.CLAIM
 	engine.current_seat = 2
 	engine.river.assign([9, 1])
+	engine.river_seats.assign([1, 2])
 	engine.hands[0] = [0, 2, 12]
 	engine.hands[1] = [1, 1, 16]
 	var chi := {"type": "chi", "seat": 0, "tile": 1, "pair": [0, 2]}
@@ -77,6 +78,7 @@ func _check_priorities() -> void:
 	var copy = engine.fork()
 	var event := engine.step([chi, peng])
 	_check(event == copy.step([peng, chi]) and event.kind == "peng" and engine.current_seat == 1
+		and engine.river_seats == [1] and copy.river_seats == [1]
 		and engine.river == [9] and engine.hands[1] == [16] and engine.melds[1][0].tiles == [1, 1, 1],
 			"碰优先于吃，与提交顺序无关，牌河只移走最后一张")
 	_check(engine.phase == Phase.DISCARD_ONLY and engine.legal_actions(1) == [{"type": "discard", "seat": 1, "tile": 16}],
@@ -107,7 +109,7 @@ func _conserved(engine: RoundEngine) -> bool:
 	var counts := engine.unseen_counts(0)
 	for t in engine.wall_tiles + engine.hands[1] + engine.hands[2]:
 		counts[t] -= 1
-	return counts.count(0) == Rules.CHARS.length()
+	return counts.count(0) == Rules.CHARS.length() and engine.river_seats.size() == engine.river.size()
 
 
 func _simulate(config: RuleSet, level: Strategy.Level) -> Dictionary:

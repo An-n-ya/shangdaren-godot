@@ -64,7 +64,7 @@ func swing(time: float) -> float:
 func _draw_lantern(canvas: CanvasItem, opening: float, time: float) -> void:
 	var size := lerpf(116, 148, opening)
 	var angle := swing(time)
-	var pivot := HANGER + Vector2(-39, 0) * opening
+	var pivot := HANGER + Vector2(-39 * opening, -196 * (1.0 - opening))
 	var axis := Vector2.DOWN.rotated(angle)
 	var top := pivot + axis * (18 + 22 * opening)
 	var bottom := top + axis * (0.916 * size)
