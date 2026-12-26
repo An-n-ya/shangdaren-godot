@@ -1,6 +1,6 @@
 # 修改玩法
 
-默认玩法是 `enshi.tres`，六组一对，庄闲均需至少 12 胡。庄家起手 20 张，闲家各 19 张，牌墙剩 38 张。`legacy.tres` 保留旧版六组两对、庄 12 胡、闲 11 胡，便于对照历史牌局。
+默认玩法是 `enshi.tres`，六组一对，庄闲均需至少 12 胡。庄家起手 20 张，闲家各 19 张，牌墙剩 38 张。精牌为上大人，明精每字 1 胡、暗精每字 2 胡，独立叠加句克基础分（明句 0、暗句 1.5、明克 2、暗克 3）。`legacy.tres` 保留旧版六组两对、庄 12 胡、闲 11 胡，便于对照历史牌局。
 
 在 Godot 中复制一个资源，选中副本并在 Inspector 调整参数。打开 `scenes/Main.tscn`，把副本拖到根节点的 **Rule Set** 属性，重新运行场景。引擎创建时复制资源并生成牌型表，局内和下一局沿用这份快照。代码里可用 `SdrGame.new(preload("res://rulesets/legacy.tres"))` 创建指定玩法的牌桌。
 
@@ -9,8 +9,9 @@
 | `win_groups`、`win_pairs` | 原句或克的总组数、对子数。吃碰也占组数。允许同字四张作两对。 |
 | `copies_per_tile`、`games_per_room` | 每字张数、每桌局数。庄家发齐胡牌张数，闲家少一张。 |
 | `dealer_min_hu`、`player_min_hu` | 庄家、闲家的起胡线，含等号。 |
-| `scoring_rounds` | 计分轮号从 0 到 7，依次为上大人、孔乙己、化三千、七十士、尔小生、八九子、佳作仁、可知礼。可不连续。 |
-| `sequence_hu`、`concealed_triplet_hu`、`exposed_triplet_hu` | 荤原句、暗克、明克各自的胡息。已经碰出的克算明克，接胡时补成的克计作暗克。 |
+| `scoring_rounds` | 句克基础分适用轮号，默认全部八轮。轮号从 0 到 7，依次为上大人、孔乙己、化三千、七十士、尔小生、八九子、佳作仁、可知礼。可不连续。 |
+| `sequence_hu`、`exposed_sequence_hu`、`concealed_triplet_hu`、`exposed_triplet_hu` | 暗句、明句、暗克、明克基础胡息。接胡时补成的牌组沿用暗组计分。 |
+| `jing_rounds`、`exposed_jing_hu`、`concealed_jing_hu` | 精牌轮号及每张明、暗精牌分。对子与散牌中的精牌也计分；与句克基础分相加。胡息支持 0.5 的增量，AI 内部用整数半胡单位。 |
 | `allow_peng`、`allow_chi`、`chi_only_previous` | 是否允许碰、是否允许吃、吃牌是否限上家。 |
 
 牌桌固定为三人、八轮、每轮三字。配置不会自动调整起胡线，请检查目标玩法能否达到指定胡数。规则速查和结算读取当前牌桌的配置。命令行中使用预排牌例的录屏演示（如 `--demo=lose`）固定使用内置六组一对。真实发牌、试打和规则速查仍使用场景所选资源。
@@ -25,6 +26,7 @@ godot --headless --path godot --script res://tests/test_rulesets.gd
 godot --headless --path godot --script res://tests/test_rules.gd
 godot --headless --path godot --script res://tests/test_strategy.gd
 godot --headless --path godot --script res://tests/test_ui.gd
+godot --headless --path godot --script res://tests/test_engine.gd
 ```
 
 改动默认玩法时，同步更新测试中明确针对该玩法的预期牌例。新增配置可在 `test_rulesets.gd` 的 `_check_waits()` 中加入一副已知胡牌和预期分值，测试会逐字移除一张，再核对两版 AI 给出的全部听口和胡息。

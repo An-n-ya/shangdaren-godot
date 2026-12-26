@@ -5,7 +5,8 @@ class Pattern:
 	var target := Vector3i.ZERO
 	var groups: Array = []
 	var pairs: Array = []
-	var hu := 0
+	var hu := 0.0
+	var base_hu := 0.0
 
 
 var patterns: Array[Pattern] = []
@@ -44,6 +45,7 @@ func _extend(config: RuleSet, atoms: Array, first: int, p: Pattern) -> void:
 		else:
 			child.groups = p.groups + [atom]
 		child.hu = p.hu + atom.hu
+		child.base_hu = p.base_hu + atom.hu - atom.jing_hu
 		_extend(config, atoms, i, child)
 
 
@@ -54,8 +56,8 @@ func best_partial(have: Vector3i) -> Pattern:
 	for p in patterns:
 		if p.target.x > have.x or p.target.y > have.y or p.target.z > have.z:
 			continue
-		if p.hu > best.hu or (p.hu == best.hu and p.groups.size() > best.groups.size()) \
-				or (p.hu == best.hu and p.groups.size() == best.groups.size() and p.pairs.size() > best.pairs.size()):
+		if p.base_hu > best.base_hu or (p.base_hu == best.base_hu and p.groups.size() > best.groups.size()) \
+				or (p.base_hu == best.base_hu and p.groups.size() == best.groups.size() and p.pairs.size() > best.pairs.size()):
 			best = p
 	_partial[have] = best
 	return best

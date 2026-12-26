@@ -38,7 +38,7 @@ func _check_actions() -> void:
 		and engine.legal_actions(1).is_empty(), "可自摸时只允许本家自摸或过")
 	var branch = engine.fork()
 	branch.step([{"seat": 0, "type": "self"}])
-	_check(branch.result.hu == 12 and branch.result.self_draw and branch.step().is_empty()
+	_check(branch.result.hu == 16.5 and branch.result.self_draw and branch.step().is_empty()
 		and engine.result == null, "分支自摸后停止，原局未改变")
 	engine.step([{"seat": 0, "type": "pass"}])
 	_check(engine.phase == Phase.DISCARD_ONLY and engine.legal_actions(0).size() == 17

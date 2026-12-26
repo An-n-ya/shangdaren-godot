@@ -25,6 +25,14 @@ func _initialize() -> void:
 	quit(1 if failures else 0)
 
 
+# 保留旧计分的固定策略收益/优先级牌例，新计分的听口另由 _check_waits、test_rulesets 覆盖。
+func _old_scoring_game() -> SdrGame:
+	var cfg: RuleSet = preload("res://rulesets/legacy.tres").duplicate(true)
+	cfg.win_pairs = 1
+	cfg.player_min_hu = 12
+	return SdrGame.new(cfg)
+
+
 func _five_groups() -> Array:
 	return [{"type": "peng", "tiles": [3, 3, 3]}, {"type": "peng", "tiles": [6, 6, 6]},
 		{"type": "seq", "tiles": [9, 10, 11]}, {"type": "seq", "tiles": [12, 13, 14]},
@@ -45,7 +53,7 @@ func _check_waits() -> void:
 	game.engine.step([{"seat": 1, "type": "discard", "tile": 23}])
 	var ai := Strategy.new(game.rules)
 	var score := ai.search(game.hands[1], [], game.unseen_counts(1), game.threshold(1), V2, false)
-	_check(score.shanten == 0 and score.effective == {1: 15} and score.ukeire == 4, "四张大均可胡 15 胡")
+	_check(score.shanten == 0 and score.effective == {1: 18.0} and score.ukeire == 4, "四张大均可胡 18 胡")
 	game.hands[0] = [1, 1]
 	game.engine.wall_tiles = [1, 1]
 	_check(ai.search(game.hands[1], [], game.unseen_counts(1), game.threshold(1), V2, false) == score,
@@ -63,14 +71,14 @@ func _check_waits() -> void:
 	game.melds[2].clear()
 	game.river.clear()
 	score = ai.search(game.hands[1], [], game.unseen_counts(1), game.threshold(1), V2, false)
-	_check(game.engine.win_for(1) == null and score.shanten == 0 and score.effective == {14: 12, 22: 12},
+	_check(game.engine.win_for(1) == null and score.shanten == 0 and score.effective == {14: 19.5, 22: 19.5},
 			"五组两对只听生或知")
 	_check(game.engine.win_for(1, 14) != null and game.engine.win_for(1, 22) != null, "生或知任一成克，另一对保留即可胡")
 	game.free()
 
 
 func _check_value() -> void:
-	var game := SdrGame.new()
+	var game := _old_scoring_game()
 	var ai := Strategy.new(game.rules)
 	var groups := _five_groups()
 	game.melds[1] = groups
@@ -79,8 +87,8 @@ func _check_value() -> void:
 	var unseen := game.unseen_counts(1)
 	var v1 := ai.search(hand, groups, unseen, game.threshold(1), V1)
 	var v2 := ai.search(hand, groups, unseen, game.threshold(1), V2)
-	_check(v1.tile == 0 and v1.ukeire == 4 and v1.effective == {21: 12}, "V1 优先四张可")
-	_check(v2.tile == 22 and v2.ukeire == 3 and v2.effective == {23: 18}, "V2 选择三张礼，保留上克")
+	_check(v1.tile == 0 and v1.ukeire == 4 and v1.effective == {21: 12.0}, "V1 优先四张可")
+	_check(v2.tile == 22 and v2.ukeire == 3 and v2.effective == {23: 18.0}, "V2 选择三张礼，保留上克")
 	_check(is_equal_approx(v1.expected_hu, 48.0 / 76) and is_equal_approx(v2.expected_hu, 54.0 / 76),
 			"下一摸期望按未见总数加权，弃牌不放回")
 	# 枚举每一种弃牌和下一摸，用实际判胡器独立核对每个听口与最高胡数。
@@ -108,7 +116,7 @@ func _check_value() -> void:
 
 
 func _check_claims() -> void:
-	var game := SdrGame.new()
+	var game := _old_scoring_game()
 	game.melds[1] = _five_groups()
 	game.hands[1] = [0, 2, 21, 23]
 	game.river.assign([1])
@@ -135,7 +143,7 @@ func _check_claims() -> void:
 
 
 func _play_claim(competing: bool) -> void:
-	var game := SdrGame.new()
+	var game := _old_scoring_game()
 	root.add_child(game)
 	game.sleep_scale = 0
 	game.hands[0] = [1]

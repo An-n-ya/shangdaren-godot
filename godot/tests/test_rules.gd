@@ -18,21 +18,22 @@ func _initialize() -> void:
 	var win_hand := [0, 0, 0, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 23, 23]
 	var w = rules.find_wins(win_hand, [], rules.threshold(Rules.ME))
 	_check(w != null, "胡牌牌型可识别")
-	_check(w != null and w.hu == 12, "胡数 = 上克6 + 原句3 + 原句3 = 12 (实际 %s)" % (str(w.hu) if w != null else "null"))
+	_check(w != null and w.hu == 16.5, "胡数 = 暗上克9 + 五组暗句7.5 = 16.5 (实际 %s)" % (str(w.hu) if w != null else "null"))
 	_check(w != null and w.groups.size() == 6 and w.pairs == [[23, 23]], "6 组 + 1 个对子")
 	var previous := win_hand.slice(0, 15) + [23, 23]
-	_check(rules.find_wins(previous, [], rules.threshold(Rules.ME)) == null, "旧版 17 张五组一对即使有 12 胡也不能胡")
+	_check(rules.find_wins(previous, [], rules.threshold(Rules.ME)) == null, "旧版 17 张五组一对即使达到起胡线也不能胡")
 	var bad_hand := [0, 0, 0, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 22, 23]
 	_check(rules.find_wins(bad_hand, [], rules.threshold(Rules.ME)) == null, "散牌不能胡")
 	_check_early_pairs()
+	_check_jing_scoring()
 	var a = rules.analyze(win_hand, [])
-	_check(a.hu == 12 and a.done == 6, "analyze: 6 轮成型、12 胡 (实际 hu=%d done=%d)" % [a.hu, a.done])
+	_check(a.hu == 16.5 and a.done == 6, "analyze: 6 轮成型、16.5 胡 (实际 hu=%s done=%d)" % [a.hu, a.done])
 
 	print("== 手牌列分组 ==")
 	var hand := [1, 1, 2, 2, 3, 3, 3, 5, 5, 5, 10, 10, 10, 15, 15, 16, 17, 17]
 	var cols = Rules.build_hand_columns(hand)
-	var expect := [[2, 2, 1, 1], [3, 3, 3], [5, 5, 5], [10, 10, 10], [16, 15, 15], [17, 17]]
-	_check(cols == expect, "列分组与录屏一致: %s" % str(cols))
+	var expect := [[1, 1, 2, 2], [3, 3, 3], [5, 5, 5], [10, 10, 10], [15, 15, 16], [17, 17]]
+	_check(cols == expect, "列内从上到下按原句字序排列： %s" % str(cols))
 	var total := 0
 	for c in cols:
 		total += c.size()
@@ -53,7 +54,7 @@ func _initialize() -> void:
 func _check_early_pairs() -> void:
 	# 上上、孔孔孔、化化化、七十士、尔小生、佳作仁、八九子
 	var hand := [0, 0, 3, 3, 3, 6, 6, 6, 9, 10, 11, 12, 13, 14, 18, 19, 20, 15, 16, 17]
-	var low := [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 23, 23]
+	var low := [3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 23, 23]
 	var old := [0, 1, 2, 3, 4, 5, 8, 8, 8, 15, 16, 17, 18, 18, 18, 23, 23, 23, 14, 14, 22, 22]
 	var game := SdrGame.new()
 	game.hands[Rules.OPP] = old.slice(0, -1)
@@ -69,24 +70,56 @@ func _check_early_pairs() -> void:
 			_check("hu" not in SdrGame.claim_options(game.engine.claim_actions(Rules.ME, 23, Rules.OPP)), "未达起胡线不显示胡牌选项")
 		game.hands[seat] = hand.duplicate()
 		var w = game.engine.win_for(seat)
-		_check(w != null and w.hu == 12 and w.pairs == [[0, 0]], "座位 %d 留上上作对可自摸" % seat)
+		_check(w != null and w.hu == 16 and w.pairs == [[0, 0]], "座位 %d 留上上作对可自摸" % seat)
 		game.hands[seat].pop_back()
 		w = game.engine.win_for(seat, 17)
-		_check(w != null and w.hu == 12, "座位 %d 可接胡子" % seat)
+		_check(w != null and w.hu == 16, "座位 %d 可接胡子" % seat)
 	_check("hu" in SdrGame.claim_options(game.engine.claim_actions(Rules.ME, 17, Rules.OPP)), "本家可选择接胡子")
 	game.free()
 
 	var melds := [{"type": Rules.MELD_PENG, "tiles": [3, 3, 3]}]
 	var rest := [6, 6, 6, 9, 10, 11, 12, 13, 14, 18, 19, 20, 15, 16, 17]
 	var win = rules.find_wins([0, 0] + rest, melds, rules.threshold(Rules.ME))
-	_check(win != null and win.hu == 12 and win.pairs == [[0, 0]], "明碰计入六组，暗手只留一对")
+	_check(win != null and win.hu == 15 and win.pairs == [[0, 0]], "明碰计入六组，暗手只留一对")
 	win = rules.find_wins([0, 0, 1, 1, 1, 2, 2, 2] + rest.slice(6), melds, rules.threshold(Rules.ME))
-	_check(win != null and win.hu == 18, "可组原句时也能留上上作对，拆出大克和人克")
+	_check(win != null and win.hu == 28.5, "可组原句时也能留上上作对，拆出大克和人克")
 	_check(rules.find_wins([0, 0, 1, 1] + rest.slice(2), melds, rules.threshold(Rules.ME)) == null, "两对加散牌不能胡")
 	var ambiguous := [0, 0, 0, 1, 1, 1, 2, 2, 2, 9, 10, 11, 12, 13, 14, 15, 16, 17, 23, 23]
 	win = rules.find_wins(ambiguous, [], rules.threshold(Rules.ME))
-	_check(win != null and win.hu == 18, "同牌能拆三句或三克时选择最高胡数")
-	_check(rules.analyze(ambiguous, []).hu == 18, "牌桌胡息与最高分拆解一致")
+	_check(win != null and win.hu == 31.5, "同牌能拆三句或三克时选择最高胡数")
+	_check(rules.analyze(ambiguous, []).hu == 31.5, "牌桌胡息与最高分拆解一致")
+
+
+func _check_jing_scoring() -> void:
+	_check(rules.group_hu("seq", [3, 4, 5], true) == 0 and rules.group_hu("seq", [3, 4, 5], false) == 1.5, "普通明句0、暗句1.5")
+	_check(rules.group_hu("peng", [14, 14, 14], true) == 2 and rules.group_hu("peng", [14, 14, 14], false) == 3, "普通明克2、暗克3")
+	_check(rules.group_hu("seq", [0, 1, 2], true) == 3 and rules.group_hu("seq", [0, 1, 2], false) == 7.5, "精牌明句3、暗句7.5（逐张计精）")
+	_check(rules.group_hu("peng", [0, 0, 0], true) == 5 and rules.group_hu("peng", [0, 0, 0], false) == 9, "精牌明克5、暗克9")
+	_check(rules.analyze([0, 1], []).hu == 4 and rules.analyze([0, 0], []).hu == 4, "未成组精牌与精牌对子均按每张2胡")
+	# 用户截图：明上大人、明七十士，暗七十士、生克、八对、九克、暗可知礼。
+	var game := SdrGame.new()
+	game.melds[0] = [{"type": "seq", "tiles": [0, 1, 2]}, {"type": "seq", "tiles": [9, 10, 11]}]
+	game.hands[0] = [9, 10, 11, 14, 14, 14, 15, 15, 16, 16, 21, 22, 23]
+	_check(game.rules.analyze(game.hands[0], game.melds[0]).hu == 9, "截图摸九前为9胡")
+	for level in [SdrGame.Strategy.Level.V1, SdrGame.Strategy.Level.V2]:
+		var score := game._strategy.search(game.hands[0], game.melds[0], game.unseen_counts(0), 12, level, false)
+		_check(score.shanten == 0 and score.effective == {15: 12.0, 16: 12.0}, "截图牌例听八或九，恰好12胡")
+	game.engine.phase = SdrGame.Phase.DRAW
+	game.engine.wall_tiles = [16]
+	game.engine.step()
+	_check(game.engine.legal_actions(0).has({"seat": 0, "type": "self"}), "实际摸九后可以自摸")
+	game.engine.step([{"seat": 0, "type": "self"}])
+	_check(game.engine.result != null and game.engine.result.hu == 12 and game.engine.result.self_draw, "截图原牌例自摸结算12胡")
+	game.free()
+
+	# 11.5 不能因四舍五入达到起胡线；12.5 也不能丢掉半胡。
+	var low_melds := [{"type": "peng", "tiles": [3, 3, 3]}, {"type": "peng", "tiles": [6, 6, 6]}, {"type": "seq", "tiles": [9, 10, 11]}]
+	var low_hand := [12, 13, 14, 15, 15, 15, 18, 18, 18, 23, 23]
+	_check(rules.analyze(low_hand, low_melds).hu == 11.5 and rules.find_wins(low_hand, low_melds, 12) == null, "11.5胡不能进位起胡")
+	var high_melds := [{"type": "peng", "tiles": [3, 3, 3]}]
+	var high_hand := [6, 6, 6, 9, 9, 9, 12, 13, 14, 15, 16, 17, 18, 19, 20, 23, 23]
+	var high = rules.find_wins(high_hand, high_melds, 12)
+	_check(high != null and high.hu == 12.5, "12.5胡保留半胡并允许胡牌")
 
 
 func _check_unseen() -> void:
@@ -197,7 +230,7 @@ func _auto_play(games: int) -> void:
 				game.resolve_confirm()
 			continue
 	for r in results:
-		print("  对局结束：", "流局" if r.draw else "%s %s 胡息 %d 总分 %+d" % [r.winner_name, "自摸" if r.self_draw else "接胡", r.hu, r.fan])
+		print("  对局结束：", "流局" if r.draw else "%s %s 胡息 %s 总分 %s" % [r.winner_name, "自摸" if r.self_draw else "接胡", r.hu, r.fan])
 	_check(finished == games, "完成 %d 局自动对局 (实际 %d, guard %d)" % [games, finished, guard])
 	_check(finished == games, "逐帧核对全部 24 种牌的未见张数")
 	for r in results:

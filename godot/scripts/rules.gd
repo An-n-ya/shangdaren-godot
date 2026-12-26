@@ -18,8 +18,6 @@ const MELD_SEQ := "seq"
 
 var config: RuleSet
 var catalogs: Array[PatternCatalog] = []
-var scoring: Array[int] = []
-var plain: Array[int] = []
 
 
 static func char_of(tile: int) -> String:
@@ -45,15 +43,12 @@ func _init(source: RuleSet = DEFAULT) -> void:
 		source = RuleSet.new()
 	config = source.duplicate(true)
 	for r in ROUNDS:
-		if r in config.scoring_rounds:
-			scoring.append(r)
-		else:
-			plain.append(r)
 		var base := r * 3
 		var atoms := [scored_group(MELD_SEQ, [base, base + 1, base + 2], false)]
 		for t in range(base, base + 3):
 			atoms.append(scored_group(MELD_PENG, [t, t, t], false))
-			atoms.append({"type": "pair", "tiles": [t, t], "hu": 0})
+			var jing := jing_hu([t, t], false)
+			atoms.append({"type": "pair", "tiles": [t, t], "hu": jing, "jing_hu": jing})
 		catalogs.append(PatternCatalog.new(config, atoms))
 
 
@@ -61,17 +56,28 @@ func threshold(seat: int) -> int:
 	return config.dealer_min_hu if seat == ME else config.player_min_hu
 
 
-## 只有已吃碰的组算明组，接胡补成的克仍按暗克计。结算保留每组分值。
-func group_hu(kind: String, tiles: Array, exposed: bool) -> int:
-	if round_of(tiles[0]) not in config.scoring_rounds:
-		return 0
-	if kind == MELD_PENG:
-		return config.exposed_triplet_hu if exposed else config.concealed_triplet_hu
-	return config.sequence_hu
+## 精牌按张计分，与句/克基础分叠加；散牌和对子同样有精牌分。
+func jing_hu(tiles: Array, exposed: bool) -> float:
+	var hu := 0.0
+	for tile in tiles:
+		if round_of(tile) in config.jing_rounds:
+			hu += config.exposed_jing_hu if exposed else config.concealed_jing_hu
+	return hu
+
+
+## 只有已吃碰的组算明组，接胡补成的组沿用暗组计分。
+func group_hu(kind: String, tiles: Array, exposed: bool) -> float:
+	var hu := jing_hu(tiles, exposed)
+	if round_of(tiles[0]) in config.scoring_rounds:
+		if kind == MELD_PENG:
+			hu += config.exposed_triplet_hu if exposed else config.concealed_triplet_hu
+		else:
+			hu += config.exposed_sequence_hu if exposed else config.sequence_hu
+	return hu
 
 
 func scored_group(kind: String, tiles: Array, exposed: bool) -> Dictionary:
-	return {"type": kind, "tiles": tiles, "exposed": exposed, "hu": group_hu(kind, tiles, exposed)}
+	return {"type": kind, "tiles": tiles, "exposed": exposed, "hu": group_hu(kind, tiles, exposed), "jing_hu": jing_hu(tiles, exposed)}
 
 
 ## 对局落牌与策略试算使用同一份明组构造逻辑。
@@ -81,8 +87,8 @@ static func meld_from_action(action: Dictionary) -> Dictionary:
 	return {"type": MELD_PENG if action.type == "peng" else MELD_SEQ, "tiles": tiles}
 
 
-func meld_hu(melds: Array) -> int:
-	var hu := 0
+func meld_hu(melds: Array) -> float:
+	var hu := 0.0
 	for m in melds:
 		hu += group_hu(m.type, m.tiles, true)
 	return hu
@@ -113,7 +119,7 @@ func _solve(counts: Array[Vector3i], melds: Array, min_hu: int) -> Variant:
 			return null
 		choices.append(options)
 	var groups := []
-	var fixed_hu := 0
+	var fixed_hu := 0.0
 	var used := counts.duplicate()
 	for m in melds:
 		for t: int in m.tiles:
@@ -131,7 +137,7 @@ func _solve(counts: Array[Vector3i], melds: Array, min_hu: int) -> Variant:
 	return best.duplicate(true)
 
 
-func _search(choices: Array, index: int, groups: Array, pairs: Array, hu: int, best: Dictionary) -> void:
+func _search(choices: Array, index: int, groups: Array, pairs: Array, hu: float, best: Dictionary) -> void:
 	if index == choices.size():
 		if groups.size() == config.win_groups and pairs.size() == config.win_pairs and hu > best.get("hu", -1):
 			best.assign({"groups": groups, "pairs": pairs, "hu": hu})
@@ -161,7 +167,10 @@ func analyze(hand: Array, melds: Array) -> Dictionary:
 		state[round_of(m.tiles[0])] = 2
 	for r in ROUNDS:
 		var p := catalogs[r].best_partial(counts[r])
-		hu += p.hu
+		# 暗手全部精牌统一计分；局部最优拆解只贡献额外的句克基础分。
+		hu += p.base_hu
+		if r in config.jing_rounds:
+			hu += (counts[r].x + counts[r].y + counts[r].z) * config.concealed_jing_hu
 		if not p.groups.is_empty():
 			state[r] = 2
 		elif state[r] == 0 and not p.pairs.is_empty():
@@ -169,7 +178,7 @@ func analyze(hand: Array, melds: Array) -> Dictionary:
 	return {"hu": hu, "rounds": state, "done": state.count(2)}
 
 
-## 手牌竖排列分组：同轮小搭子合并（最多 4 张一列），成句/刻子各自成列，列内按字序降序（上→下）。
+## 手牌竖排列分组：同轮小搭子合并（最多 4 张一列），列内从上到下按原句字序排列。
 ## 返回 Array[Array[int]]，每列从上到下；空手返回 []。
 static func build_hand_columns(hand: Array) -> Array:
 	var counts := []
@@ -197,23 +206,13 @@ static func build_hand_columns(hand: Array) -> Array:
 			var c: int = counts[t2]
 			if c <= 0:
 				continue
-			if group.is_empty() or group.size() + c <= 4:
-				for _j in c:
-					group.append(t2)
-				counts[t2] = 0
-			else:
-				var g1: Array = group.duplicate()
-				g1.sort()
-				g1.reverse()
-				keyed.append({"key": g1[g1.size() - 1], "col": g1})
+			if group.size() + c > 4:
+				keyed.append({"key": group[0], "col": group})
 				group = []
-				for _j in c:
-					group.append(t2)
-				counts[t2] = 0
+			for _j in c:
+				group.append(t2)
 		if group.size() > 0:
-			group.sort()
-			group.reverse()
-			keyed.append({"key": group[group.size() - 1], "col": group})
+			keyed.append({"key": group[0], "col": group})
 	keyed.sort_custom(func(x, y): return x.key < y.key)
 	var out: Array = []
 	for item in keyed:

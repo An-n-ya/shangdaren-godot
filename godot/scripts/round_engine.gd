@@ -178,7 +178,7 @@ func _draw(seat: int) -> int:
 func _finish(seat := -1, self_draw := false) -> Dictionary:
 	var draw := seat < 0
 	var win: Variant = null if draw else win_for(seat, -1 if self_draw else river.back())
-	var hu: int = 0 if draw else win.hu
+	var hu: float = 0.0 if draw else win.hu
 	result = {"draw": draw, "win": win, "hu": hu, "threshold": rules.threshold(Rules.ME if draw else seat),
 		"fan": hu if seat == Rules.ME else -hu, "winner_seat": seat, "self_draw": self_draw}
 	phase = Phase.FINISHED

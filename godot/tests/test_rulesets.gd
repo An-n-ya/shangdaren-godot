@@ -37,25 +37,27 @@ func _initialize() -> void:
 
 func _check_scoring() -> void:
 	var cfg := RuleSet.new()
-	cfg.dealer_min_hu = 15
+	cfg.dealer_min_hu = 17
 	var game := SdrGame.new(cfg)
 	cfg.dealer_min_hu = 9
 	cfg.scoring_rounds.clear()
-	_check(game.threshold(0) == 15 and game.rules.scoring == [0, 1, 2], "每桌独立快照，外部修改不影响本局")
+	cfg.jing_rounds.clear()
+	_check(game.threshold(0) == 17 and game.rules.config.scoring_rounds == [0, 1, 2, 3, 4, 5, 6, 7] and game.rules.config.jing_rounds == [0], "每桌独立快照，外部修改不影响本局")
 	for seat in Rules.SEATS:
 		game.hands[seat] = TWELVE.duplicate()
-		_check((game.engine.win_for(seat) != null) == (seat != Rules.ME), "座位 %d 按庄 15 闲 12 判断自摸" % seat)
+		_check((game.engine.win_for(seat) != null) == (seat != Rules.ME), "座位 %d 按庄 17 闲 12 判断自摸" % seat)
 		game.hands[seat].pop_back()
-		_check((game.engine.win_for(seat, 23) != null) == (seat != Rules.ME), "座位 %d 按庄 15 闲 12 判断接胡" % seat)
+		_check((game.engine.win_for(seat, 23) != null) == (seat != Rules.ME), "座位 %d 按庄 17 闲 12 判断接胡" % seat)
 		_check(_matches_waits(game, seat), "座位 %d AI 听牌与逐字判胡一致" % seat)
 	_check("hu" not in SdrGame.claim_options(game.engine.claim_actions(Rules.ME, 23, Rules.OPP)), "玩家选项遵循本桌起胡线")
 	var waiting := [0, 0, 0, 1, 1, 1, 2, 2, 2, 9, 10, 11, 12, 13, 14, 15, 16, 17, 23]
-	_check(game.rules.analyze(waiting, []).hu == 18 and game.rules.analyze(waiting + [23], []).hu == 18,
-			"上大人三克听礼，补对子前后均显示 18 胡")
+	_check(game.rules.analyze(waiting, []).hu == 31.5 and game.rules.analyze(waiting + [23], []).hu == 31.5,
+			"上大人三克听礼，补对子前后均显示 31.5 胡")
 	game.free()
 
 	cfg = RuleSet.new()
 	cfg.scoring_rounds.assign([0, 4, 7])
+	cfg.jing_rounds.clear()
 	cfg.sequence_hu = 4
 	cfg.concealed_triplet_hu = 7
 	cfg.exposed_triplet_hu = 2
@@ -151,17 +153,19 @@ func _check_waits() -> void:
 	two.win_groups = 5
 	two.win_pairs = 2
 	two.scoring_rounds.clear()
+	two.jing_rounds.clear()
 	two.player_min_hu = 0
 	var no_pair := RuleSet.new()
 	no_pair.win_groups = 3
 	no_pair.win_pairs = 0
 	no_pair.scoring_rounds.assign(range(Rules.ROUNDS))
 	no_pair.player_min_hu = 9
+	no_pair.sequence_hu = 3.0
 	var cases := [
-		[Rules.DEFAULT, TWELVE, 12],
-		[five, TWELVE.slice(0, 15) + [23, 23], 12],
+		[Rules.DEFAULT, TWELVE, 16.5],
+		[five, TWELVE.slice(0, 15) + [23, 23], 15.0],
 		[LEGACY, WEIYANG, 12],
-		[six, [0, 0, 0, 3, 3, 3, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 22, 22], 15],
+		[six, [0, 0, 0, 3, 3, 3, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 22, 22], 18.0],
 		[two, TWELVE.slice(0, 15) + [23, 23, 23, 23], 0],
 		[no_pair, [3, 4, 5, 9, 10, 11, 21, 22, 23], 9],
 	]
