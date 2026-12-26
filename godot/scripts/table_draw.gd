@@ -2,7 +2,7 @@ class_name TableDraw
 extends Control
 ## 清江茶馆背景、青绒牌桌、竖排牌面和通用控件。
 
-const SCENERY := preload("res://assets/table/qingjiang.webp")
+var _night := preload("res://scripts/river_night.gd").new()
 const FELT := preload("res://assets/table/walnut_felt.webp")
 const LETTERING := preload("res://assets/cards/lettering.svg")
 const REVERSE := preload("res://assets/cards/reverse.svg")
@@ -23,7 +23,7 @@ const C_CREAM := Color("f6ecd6")
 const C_MUTED := Color("b9c6dd")
 const LONG_RATIO := 11.8 / 2.9
 const LONG_INKS := [Color("c4221e"), Color("137638"), Color("191717")]
-const TRAY_RECT := Rect2(576, 61, 128, 38)
+const TRAY_RECT := Rect2(576, 24, 128, 38)
 
 
 func tw(text: String, size: int, font: Font = null) -> float:
@@ -128,13 +128,21 @@ func draw_long_card_at(frame: Transform2D, size: Vector2, tile: int, lift: float
 	var shadow := Vector2(1 + lift * 8, 3 + lift * 12)
 	draw_set_transform_matrix(frame.translated(shadow))
 	if lift > 0.0:
-		rrect(face.grow(1 + lift * 4), Color("08161023"), radius + 2)
+		var shade := StyleBoxFlat.new()
+		shade.bg_color = Color.TRANSPARENT
+		shade.shadow_color = Color(0.016, 0.07, 0.055, 0.23 * lift)
+		shade.shadow_size = ceili(14.0 * lift)
+		shade.set_corner_radius_all(radius)
+		draw_style_box(shade, face)
 	rrect(face.grow(lift * 1.5), Color("08161048"), radius)
 	draw_set_transform_matrix(frame)
 	rrect(Rect2(face.position + Vector2(0, 2), size), Color("b9b5a7"), radius)
 	if selected:
 		rrect(face.grow(3), C_GOLD, radius + 2, Color("ac671c"), 1)
-	rrect(face, Color("fffef8"), radius, Color("e3dfd2"), 1)
+	rrect(face, Color("fffcf3"), radius, Color("e2d9c6"), 1)
+	if w >= 36:
+		draw_texture_rect_region(PAPER, face.grow(-2), Rect2(370 + tile * 9, 184, w * 2, size.y * 2), Color(1, 1, 1, 0.16))
+		vgrad(face.grow(-2), Color(1, 1, 1, 0.22 + 0.26 * lift), Color(0.67, 0.52, 0.3, 0.045))
 	if selected:
 		rrect(face, Color("ffcc4226"), radius, C_GOLD_DEEP, 2)
 	if drawn:
@@ -202,18 +210,20 @@ func draw_lacquer_button(rect: Rect2, label: String, size: int, opacity := 1.0) 
 	txt_c(label, rect.get_center().x, rect.get_center().y + size * 0.34, size, Color("fff1ca") * tint, BRUSH)
 
 
-## 远景只占桌沿以上的画幅。渐暗上下边缘，让 HUD 和近处牌面更清晰。
-func draw_scene(opening: float = 0.0) -> void:
-	draw_texture_rect(SCENERY, Rect2(0, -54 + opening * 54, 1280, 354 + opening * 73), false)
-	vgrad(Rect2(0, 0, 1280, 150), Color("081c1b55"), Color("081c1b12"))
-	vgrad(Rect2(0, 150, 1280, 150 + opening * 127), Color("081c1b12"), Color("081c1b88"))
-	draw_texture_rect(FELT, Rect2(0, 144 + opening * 140, 1280, 576 - opening * 140), false)
+## 远景的光效在桌沿下方截断，牌面和提示保持原色。
+func draw_scene(opening: float, time: float) -> void:
+	_night.draw(self, opening, time)
+	vgrad(Rect2(0, 0, 1280, 100), Color("04152138"), Color("04152100"))
+	vgrad(Rect2(0, 110 + 100 * opening, 1280, 200), Color("04152100"), Color("0618209c"))
+	draw_texture_rect(FELT, Rect2(0, 144 + opening * 140, 1280, 576 - opening * 140), false, Color("c0d6e2"))
 
 
-func draw_tray(wall: int, opacity := 1.0) -> void:
-	var tray := TRAY_RECT
-	var tint := Color(1, 1, 1, opacity)
-	rrect(tray.grow(3), Color("2a180f") * tint, 11, Color("815538") * tint, 2)
-	rrect(tray, Color("602a20") * tint, 8, Color("d8b273") * tint, 1)
-	txt("牌墙", 598, tray.position.y + 25, 16, C_CREAM * tint)
-	txt_c(str(wall), 666, tray.position.y + 27, 23, C_GOLD * tint)
+func draw_tray(wall: int, game_no: int, total: int) -> void:
+	var tray := TRAY_RECT.grow_individual(76, 4, 76, 4)
+	rrect(tray.grow(3), Color("271b12"), 10, Color("845c38"), 2)
+	rrect(tray, Color("38271cf8"), 7, Color("d8b273"), 1)
+	for x in [514, 766]:
+		draw_circle(Vector2(x, tray.get_center().y), 3, Color("b18a52"))
+	txt_c("第 %d / %d 局" % [game_no, total], 579, 50, 19, C_CREAM)
+	draw_line(Vector2(640, 31), Vector2(640, 55), TRIM)
+	txt_c("余 %d 张" % wall, 701, 50, 20, C_GOLD)

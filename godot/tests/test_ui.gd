@@ -28,6 +28,7 @@ func _initialize() -> void:
 	await _check_deal(v)
 	await _check_grip(v)
 	await _check_drag_cards(v)
+	await _check_merge_identical(v)
 	await _check_hand_layers(v)
 	await _check_draws(v)
 	await _check_duplicates(v)
@@ -86,18 +87,21 @@ func _initialize() -> void:
 	while not v.game.my_turn and v._time < deadline:
 		await process_frame
 	_check(v.game.my_turn, "再次开局轮到本家")
-	_check(v._show_counts and v.game.river.is_empty(), "默认显示未见牌，新局无旧牌")
-	v._handle_tap(v.COUNTS_TOGGLE.get_center())
+	_check(not v._show_counts and v.game.river.is_empty(), "默认收起未见牌，新局无旧牌")
+	v._handle_tap(v._counts_button().get_center())
 	await _frames(2)
-	_check(not v._show_counts, "右上角隐藏牌表")
+	_check(v._show_counts, "桌边牌表入口可展开")
+	v._handle_tap(v._counts_button().get_center())
+	await _frames(2)
+	_check(not v._show_counts, "牌表上方可收起")
 	var tile: int = v.game.hands[Rules.OPP][0]
 	var count: int = v.game.unseen_counts()[tile]
 	v.game.engine.current_seat = Rules.OPP
 	v.game.engine.step([{"seat": Rules.OPP, "type": "discard", "tile": tile}])
-	v._handle_tap(v.COUNTS_TOGGLE.get_center())
+	v._handle_tap(v._counts_button().get_center())
 	await _frames(2)
 	_check(v._show_counts and v.game.unseen_counts()[tile] == count - 1, "重新展开计入隐藏期间的弃牌")
-	v._handle_tap(v.COUNTS_TOGGLE.get_center())
+	v._handle_tap(v._counts_button().get_center())
 	await _frames(2)
 
 	var wh := [0, 0, 0, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 23, 23]
@@ -108,6 +112,16 @@ func _initialize() -> void:
 	await _frames(3)
 	_check(v.game.result != null and not v.hide_result, "胡牌弹出结算")
 	_check_bill(v, Rules.ME)
+	_check(not v._sealed and v._scored == 0, "结算先展示牌组")
+	v._handle_tap(Vector2(600, 400))
+	await _frames(2)
+	_check(v._sealed and v._score_total() == v.game.result.hu, "轻点跳过计分，直接展示正确总数")
+	v._handle_tap(v.REVIEW_RECT.get_center())
+	await _frames(2)
+	_check(v._review, "复盘可查看各家手牌")
+	v._handle_tap(v.REVIEW_RECT.get_center())
+	await _frames(2)
+	_check(not v._review, "退出复盘不重复计分")
 	v._handle_tap(v.SHARE_RECT.get_center())
 	await _frames(2)
 	_check(v._toast != "", "分享复制提示")
@@ -263,7 +277,11 @@ func _check_zones(v) -> void:
 				return
 		cells.append(cell)
 	_check(cells.size() == 24, "24 种牌各占一格")
-	var rects := [v.COUNTS_PANEL, v.COUNTS_TOGGLE, v.SETTINGS_RECT, v.AVATAR_RECT, v.AVATAR2_RECT,
+	_check(Rect2(1040, 350, 240, 370).encloses(v.COUNTS_TOGGLE), "收起时仅在牌表区域显示入口")
+	v._show_counts = true
+	var close: Rect2 = v._counts_button()
+	v._show_counts = false
+	var rects := [v.COUNTS_PANEL, close, v.SETTINGS_RECT, v.AVATAR_RECT, v.AVATAR2_RECT,
 		v.TRAY_RECT, Rect2(450, v.HINT_Y, 380, 32),
 		Rect2(703, 237, 324, 110),
 		Rect2(16, 638, 160, 70), Rect2(250, 353, 780, 327), v.CENTER_RECT]
@@ -410,14 +428,64 @@ func _check_drag_cards(v) -> void:
 		v._on_pointer_down(src)
 		v._on_pointer_move(dest)
 		await _frames(2)
+		var released: Dictionary = v._drag_pose(v._drag, dest)
 		v._on_pointer_up(dest)
 		await _frames(2)
 		var first: Dictionary = v._release_pose(v._fx.release, 0.0)
 		var last: Dictionary = v._release_pose(v._fx.release, 1.0)
-		_check(first.center == full.center and first.size == full.size and first.angle == full.angle, "从松手位置接续飞行")
+		_check(first.center == released.center and first.size == released.size and first.angle == released.angle, "从松手位置接续飞行")
 		_check(last.center.is_equal_approx(v.CENTER_RECT.get_center()) and last.size.is_equal_approx(v.CENTER_RECT.size)
 			and v.game.river.size() == river_before + 1 and v.game.river.back() == slot.tile and v._release == null, "长牌落桌且只打出所拖的牌")
 	v._pull_card.draw.disconnect(count_draw)
+	v._set_grip(false)
+
+
+func _check_merge_identical(v) -> void:
+	# 截图牌例：两张小与单张小分列，正在等吃「士」。
+	for fan in [false, true]:
+		v._demo_base()
+		v._set_grip(fan)
+		v.game.hands[0] = [9, 9, 9, 9, 10, 11, 13, 13, 13, 19, 19, 23, 23]
+		v._hand_cols = [[9, 9, 9, 9], [10, 11], [13, 13], [13], [19, 19], [23, 23]]
+		v.game.pending_claim = {"tile": 11, "from": Rules.OPP2, "options": ["chi"]}
+		v.game.claim_remaining = 14.0
+		await _frames(2)
+		var original_hand: Array = v.game.hands[0].duplicate()
+		var original_river: Array = v.game.river.duplicate()
+		var src: Vector2 = v._hand_slots.filter(func(s): return s.col == 3)[0].rect.get_center()
+		var dest: Vector2 = v._hand_slots.filter(func(s): return s.col == 2)[0].rect.get_center()
+		_check(v._can_drag_hand() and not v._can_discard_hand(), "待吃牌时可理牌但不可出牌")
+		_check(v._col_accepts_tile(2, 13) and not v._col_accepts_tile(0, 9)
+			and not v._col_accepts_tile(4, 13), "允许同字合并，拒绝满列和无关牌")
+		v._on_pointer_down(src)
+		v._on_pointer_move(Vector2(640, 230))
+		await _frames(2)
+		v._on_pointer_up(Vector2(640, 230))
+		_check(v.game.hands[0] == original_hand and v.game.river == original_river
+			and v._hand_cols[3] == [13], "等待时划过出牌线不出牌")
+		v._on_pointer_down(src)
+		v._on_pointer_move(dest)
+		await _frames(2)
+		_check(v._drop_col_at(dest) == 2, "单张小可命中两张小所在列")
+		v._on_pointer_up(dest)
+		await _frames(2)
+		_check(v._hand_cols == [[9, 9, 9, 9], [10, 11], [13, 13, 13], [19, 19], [23, 23]]
+			and v.game.hands[0] == original_hand and v.game.river == original_river
+			and v.game.pending_claim != null, "三个小合列，手牌、弃牌和吃牌机会不变")
+		# 从左向右合并同字也必须保持目标列的下标正确。
+		v.game.pending_claim = null
+		v.game.my_turn = true
+		v._hand_cols = [[9, 9, 9, 9], [10, 11], [13], [13, 13], [19, 19], [23, 23]]
+		await _frames(2)
+		_check(v._can_discard_hand(), "轮到自己时恢复正常出牌")
+		src = v._hand_slots.filter(func(s): return s.col == 2)[0].rect.get_center()
+		dest = v._hand_slots.filter(func(s): return s.col == 3)[0].rect.get_center()
+		v._on_pointer_down(src)
+		v._on_pointer_move(dest)
+		v._on_pointer_up(dest)
+		await _frames(2)
+		_check(v._hand_cols[2] == [13, 13, 13] and v._hand_cols.size() == 5
+			and v.game.hands[0] == original_hand, "自己回合从左向右合并同字")
 	v._set_grip(false)
 
 

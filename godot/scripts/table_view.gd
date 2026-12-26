@@ -3,11 +3,35 @@ extends TableDraw
 
 @export var rule_set: RuleSet = Rules.DEFAULT
 
+const Portraits := preload("res://scripts/portraits.gd")
+var _portraits := Portraits.new()
+var _scene_time := 0.0
 var game: SdrGame
 var screen := "ready"
 var hide_result := false
 var _hot: Array = []
-var _show_counts := true
+var _show_counts := false
+var _assist := true
+var _reduced_motion := false
+var _hints := preload("res://scripts/table_hints.gd").new()
+var _sounds := preload("res://scripts/table_sounds.gd").new()
+var _hover_index := -1
+var _hover_action := ""
+var _action_press := ""
+var _action_hits := {}
+var _match_tile := -1
+var _claim_marks := {}
+var _hover_weights := {}
+var _last_brush := -1.0
+var _selected_seen := -1
+var _selected_at := 0.0
+var _returning: Variant = null
+var _score_start := 0.0
+var _score_columns := []
+var _scored := 0
+var _sealed := false
+var _review := false
+var _winning_tile := -1
 var _fan_hand := false
 var _preferences_path := "user://grip.cfg"
 var _show_settings := false
@@ -47,12 +71,15 @@ const DEAL_BACK_FLY := 0.18 / SdrGame.DEAL_SPEED
 const DEAL_ALIGN := 0.52
 const CLAIM_FLY := 0.34
 const CENTER_RECT := Rect2(620.5, 187, 39, 39 * LONG_RATIO)
-const HINT_Y := 114.0
-const AVATAR_RECT := Rect2(1202, 66, 54, 54)
-const AVATAR2_RECT := Rect2(24, 66, 54, 54)
-const COUNTS_TOGGLE := Rect2(1092, 10, 100, 40)
+const HINT_Y := 136.0
+const AVATAR_RECT := Rect2(1191, 57, 72, 72)
+const AVATAR2_RECT := Rect2(17, 57, 72, 72)
+const SELF_RECT := Rect2(19, 641, 64, 64)
+const COUNTS_TOGGLE := Rect2(1200, 596, 58, 84)
 const COUNTS_PANEL := Rect2(1046, 356, 218, 325)
 const COUNT_CELL := Vector2(66, 34)
+const REVIEW_RECT := Rect2(432, 596, 124, 50)
+const RETURN_TIME := 0.18
 const SETTINGS_RECT := Rect2(1200, 10, 64, 40)
 const DISCARD_LINE_Y := 300.0
 const CARD_SIZE := Vector2(60.0, 60.0 * LONG_RATIO)
@@ -81,6 +108,12 @@ var _pull_face: Dictionary = {}
 func _load_preferences() -> void:
 	var config := ConfigFile.new()
 	if not _preferences_path.is_empty() and config.load(_preferences_path) == OK:
+		_show_counts = config.get_value("table", "counts", false)
+		_assist = config.get_value("table", "assist", true)
+		_reduced_motion = config.get_value("table", "reduce", false)
+		_sounds.enabled = config.get_value("table", "sound", true)
+		_vibrate = config.get_value("table", "vibrate", true)
+		_colorblind = config.get_value("table", "marks", false)
 		_fan_hand = config.get_value("hand", "fan", false) == true
 		if config.get_value("ai", "level", "V2") == "V1":
 			game.ai_level = SdrGame.Strategy.Level.V1
@@ -100,6 +133,12 @@ func _save_preferences() -> void:
 	if _preferences_path.is_empty():
 		return
 	var config := ConfigFile.new()
+	config.set_value("table", "counts", _show_counts)
+	config.set_value("table", "assist", _assist)
+	config.set_value("table", "reduce", _reduced_motion)
+	config.set_value("table", "sound", _sounds.enabled)
+	config.set_value("table", "vibrate", _vibrate)
+	config.set_value("table", "marks", _colorblind)
 	config.set_value("hand", "fan", _fan_hand)
 	config.set_value("ai", "level", SdrGame.Strategy.Level.keys()[game.ai_level])
 	if config.save(_preferences_path) != OK:
@@ -120,7 +159,10 @@ func _ready() -> void:
 	var fixture := demo in ["discard", "peng", "claim", "draw", "selfhu", "stalemate", "result", "lose"]
 	game = SdrGame.new(RuleSet.new() if fixture else rule_set)
 	_load_preferences()
+	add_child(_sounds)
 	add_child(game)
+	game.round_event.connect(_on_round_event)
+	mouse_exited.connect(_clear_hover)
 	game.changed.connect(_on_changed)
 	game.discard_committed.connect(_on_discard_committed)
 	game.deal_prepared.connect(_on_deal_prepared)
@@ -130,7 +172,55 @@ func _ready() -> void:
 		_run_demo(demo, _argument("--shot="))
 
 
+func _clear_hover() -> void:
+	_hover_index = -1
+	_hover_action = ""
+
+
+func _clear_interaction() -> void:
+	_clear_hover()
+	_action_hits.clear()
+	_action_press = ""
+	_hover_weights.clear()
+	_claim_marks.clear()
+	_match_tile = -1
+	_returning = null
+	_hints.reset()
+
+
+func _on_round_event(event: Dictionary) -> void:
+	_clear_interaction()
+	# 本家牌数或牌位可能已变化，不能继续使用旧的拖拽下标。
+	if event.kind == "finished" or event.get("seat", -1) == Rules.ME:
+		_drag = null
+		_press = null
+	match event.kind:
+		"deal":
+			if event.seat == Rules.ME:
+				_sounds.play("brush", 1.15, -4)
+		"draw":
+			if event.seat == Rules.ME:
+				_sounds.play("pull")
+		"discard":
+			if event.seat == Rules.ME and _release == null:
+				_sounds.play("pull")
+		"chi", "peng":
+			_sounds.play("pull", 0.85)
+
+
 func _on_changed() -> void:
+	if game.selected_index != _selected_seen:
+		_selected_seen = game.selected_index
+		if _selected_seen >= 0:
+			_selected_at = _time
+			_sounds.play("tap", 1.15, -4)
+	if not game.running and game.result == null:
+		_clear_interaction()
+	if game.pending_claim == null and not game.can_self_hu:
+		_hover_action = ""
+		_action_press = ""
+		_action_hits.clear()
+		_claim_marks.clear()
 	if game.can_self_hu and not _self_available:
 		_action_t = _time
 	_self_available = game.can_self_hu
@@ -141,6 +231,7 @@ func _on_changed() -> void:
 			Input.vibrate_handheld(18)
 	if game.result != null and game.result_seq != _result_seq_seen:
 		_result_seq_seen = game.result_seq
+		_start_score()
 		_deal_active = false
 		_show_settings = false
 		_show_rules = false
@@ -185,18 +276,28 @@ func _on_deal_made(seat: int, _tile: int) -> void:
 
 
 func _deal_progress() -> float:
-	if not game.dealing or _incoming.is_empty():
+	if _reduced_motion or not game.dealing or _incoming.is_empty():
 		return 1.0
 	return clampf((_time - _incoming.t0) / maxf(0.001, SdrGame.DEAL_FLIGHT * game.sleep_scale), 0.0, 1.0)
 
 
 func _process(delta: float) -> void:
 	_time += delta
+	if not _reduced_motion:
+		_scene_time += delta
+	if _drag != null:
+		_drag.tilt *= exp(-delta * 17.0)
+		if absf(_drag.tilt) < 0.003:
+			_drag.tilt = 0.0
+	if _returning != null and _time - _returning.t0 >= RETURN_TIME:
+		_returning = null
+	if game != null and screen == "table":
+		_tick_feedback(delta)
 	if _release != null and not _release.committed:
 		_release = null
 	if screen == "opening" and _time - _opening_t >= OPENING_DURATION:
 		_begin_game()
-	if screen != "table" or game == null or game.result != null or (game != null and not game.my_turn):
+	if not _can_drag_hand():
 		if _drag != null or _press != null:
 			_drag = null
 			_press = null
@@ -213,6 +314,52 @@ func _process(delta: float) -> void:
 	queue_redraw()
 
 
+func _tick_feedback(delta: float) -> void:
+	if game.result != null:
+		_tick_score()
+		return
+	if _fx != null:
+		var progress := _fx_progress()
+		var heard: int = _fx.get("heard", 0)
+		if _fx.kind == "claim":
+			if _reduced_motion:
+				heard = maxi(heard, 2)
+			while heard < 3 and progress >= (0.22 + heard * 0.055) / CLAIM_FLY:
+				_sounds.play("tap", 0.9 + heard * 0.07)
+				heard += 1
+		elif heard == 0 and progress >= 0.90:
+			_sounds.play("land" if _fx.kind == "discard" else "tap")
+			heard = 1
+		_fx.heard = heard
+	if _reduced_motion:
+		_hover_weights.clear()
+		return
+	for slot in _hand_slots:
+		var active: bool = (_hover_index == slot.index or _claim_marks.has(slot.index)) and _drag == null
+		var value := move_toward(float(_hover_weights.get(slot.index, 0.0)), float(active), delta / 0.08)
+		if value > 0.0:
+			_hover_weights[slot.index] = value
+		else:
+			_hover_weights.erase(slot.index)
+
+
+func _update_hover(pos: Vector2) -> void:
+	if screen != "table" or game.result != null or game.dealing or _show_settings or _show_rules:
+		_clear_hover()
+		return
+	_hover_action = ""
+	for action in _action_hits:
+		if _action_hits[action].has_point(pos):
+			_hover_action = action
+			break
+	var slot := _hand_slot_at(pos) if _hover_action.is_empty() and not _draw_in_flight() else {}
+	var index: int = slot.get("index", -1)
+	if index != _hover_index and index >= 0 and _time - _last_brush > 0.055:
+		_sounds.play("brush")
+		_last_brush = _time
+	_hover_index = index
+
+
 func _gui_input(event: InputEvent) -> void:
 	if event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT:
 		if event.pressed:
@@ -226,12 +373,16 @@ func _gui_input(event: InputEvent) -> void:
 			accept_event()
 
 
+## 理牌只是本地展示，等待吃碰胡或对手出牌时也可以进行。
 func _can_drag_hand() -> bool:
-	return (screen == "table" and game != null and game.my_turn and game.result == null
-		and not hide_result and game.pending_claim == null
-		and not game.can_self_hu and not _deal_active and not game.dealing
+	return (screen == "table" and game != null and game.running and game.result == null
+		and not hide_result and not _deal_active and not game.dealing
 		and not _draw_in_flight()
 		and not _show_settings and not _show_rules)
+
+
+func _can_discard_hand() -> bool:
+	return _can_drag_hand() and game.my_turn and game.pending_claim == null and not game.can_self_hu
 
 
 func _hand_slot_at(pos: Vector2) -> Dictionary:
@@ -246,22 +397,30 @@ func _hand_slot_at(pos: Vector2) -> Dictionary:
 
 func _on_pointer_down(pos: Vector2) -> void:
 	_press = null
+	_returning = null
+	_update_hover(pos)
+	# 鼠标悬停或触屏按住都可以看预览，松开在原按钮上才执行。
+	_action_press = _hover_action
+	if not _action_press.is_empty():
+		return
 	if _drag != null:
 		return
 	if _can_drag_hand():
 		var slot := _hand_slot_at(pos)
 		if not slot.is_empty():
-			_press = {"pos": pos, "slot": slot}
+			_press = {"pos": pos, "slot": slot, "discard": _can_discard_hand()}
 			return
 	_handle_tap(pos)
 
 
 func _on_pointer_move(pos: Vector2) -> void:
+	if _drag == null:
+		_update_hover(pos)
 	if _drag != null:
-		_drag.pos = pos
+		_update_drag(pos)
 		queue_redraw()
 		return
-	if _press != null and pos.distance_to(_press.pos) >= 6.0:
+	if _press != null and _can_drag_hand() and pos.distance_to(_press.pos) >= 6.0:
 		var slot: Dictionary = _press.slot
 		var rect: Rect2 = slot.pull_rect
 		_drag = {
@@ -269,25 +428,53 @@ func _on_pointer_move(pos: Vector2) -> void:
 			"col": int(slot.col),
 			"row": int(slot.row),
 			"drawn": slot.drawn,
+			"discard": _press.discard,
 			"index": int(slot.index),
 			"origin": rect,
 			"angle": _hand_angle(rect.get_center()),
 			"start": _press.pos,
-			"pos": pos,
+			"pos": _press.pos, "tilt": 0.0, "motion_t": _time,
 		}
+		_clear_hover()
+		_hover_weights.clear()
+		_update_drag(pos)
+		_sounds.play("pull")
 		game.selected_index = -1
 		queue_redraw()
 
 
+func _update_drag(pos: Vector2) -> void:
+	var dt := maxf(_time - _drag.motion_t, 1.0 / 90)
+	var speed: float = (pos.x - _drag.pos.x) / dt
+	if not _reduced_motion:
+		_drag.tilt = lerpf(_drag.tilt, clampf(speed * 0.00008, -0.14, 0.14), 0.72)
+	if _drag.discard and _can_discard_hand() and pos.y < DISCARD_LINE_Y and _drag.pos.y >= DISCARD_LINE_Y:
+		if _vibrate:
+			Input.vibrate_handheld(9)
+		_sounds.play("tap", 1.26, -8.0)
+	_drag.motion_t = _time
+	_drag.pos = pos
+
+
 func _on_pointer_up(pos: Vector2) -> void:
+	if not _action_press.is_empty():
+		var action := _action_press
+		_action_press = ""
+		_update_hover(pos)
+		if action == _hover_action:
+			_handle_tap(pos)
+		_clear_hover()
+		return
 	if _drag != null:
 		_end_drag(pos)
 		return
 	if _press != null:
 		var pressed: Dictionary = _press
 		_press = null
+		if not pressed.discard or not _can_discard_hand():
+			return
 		if _fan_hand:
-			if _can_drag_hand() and pos.distance_to(pressed.pos) < 6.0:
+			if pos.distance_to(pressed.pos) < 6.0:
 				game.tap_card(pressed.slot.index)
 		else:
 			_handle_tap(pos)
@@ -322,7 +509,7 @@ func _drag_pose(d: Dictionary, pos: Vector2) -> Dictionary:
 	var finger: Vector2 = d.start + Vector2(local.x, -travel).rotated(d.angle)
 	# 横拖抽出后，牌可随手指重新落到目标列上方。
 	finger = finger.lerp(pos, smoothstep(128.0, 290.0, absf(local.x)))
-	pose.angle = lerp_angle(pose.angle, clampf(delta.x / 1800.0, -0.10, 0.10), loose)
+	pose.angle = lerp_angle(pose.angle, d.get("tilt", 0.0), loose)
 	pose.center = pose.center.lerp(finger - grab.rotated(pose.angle), loose)
 	if travel >= exit:
 		var bounds := Transform2D(pose.angle, Vector2.ZERO) * Rect2(-CARD_SIZE * 0.5, CARD_SIZE)
@@ -363,15 +550,14 @@ func _end_drag(pos: Vector2) -> void:
 	var d: Dictionary = _drag
 	var tile: int = int(d.tile)
 	# 拖到虚线上方：出牌
-	if pos.y < DISCARD_LINE_Y:
+	if pos.y < DISCARD_LINE_Y and d.discard and _can_discard_hand():
 		_drag = null
 		_press = null
-		if _can_drag_hand():
-			var idx: int = d.index
-			if idx >= 0:
-				_release = {"index": idx, "tile": tile, "pose": _drag_pose(d, pos), "committed": false}
-				game.selected_index = -1
-				game.request_discard(idx)
+		var idx: int = d.index
+		if idx >= 0:
+			_release = {"index": idx, "tile": tile, "pose": _drag_pose(d, pos), "committed": false}
+			game.selected_index = -1
+			game.request_discard(idx)
 		queue_redraw()
 		return
 	if not _can_drag_hand():
@@ -379,8 +565,11 @@ func _end_drag(pos: Vector2) -> void:
 		_press = null
 		queue_redraw()
 		return
-	var target: int = _drop_col_at(pos)
+	var target: int = _drop_col_at(pos) if pos.y >= DISCARD_LINE_Y else -1
 	if target < 0:
+		if not _reduced_motion and pos.distance_to(d.start) > 6.0:
+			_returning = {"drag": d, "from": pos, "t0": _time}
+		_sounds.play("brush", 0.78)
 		_drag = null
 		_press = null
 		queue_redraw()
@@ -399,19 +588,22 @@ func _end_drag(pos: Vector2) -> void:
 	_press = null
 	var dst: Array = _hand_cols[target]
 	dst.insert(dst.bsearch(tile), tile)
+	_sounds.play("tap")
 	if d.drawn:
 		_drawn_col = dst
 	game.selected_index = -1
 	queue_redraw()
 
 
-## 目标列必须能通过放入这张牌凑成一句完整原句（同轮三个不同字）。
-func _col_forms_sentence(ci: int, tile: int) -> bool:
+## 同字可合并为对子、克或四张；不同字仍须能凑成完整原句。
+func _col_accepts_tile(ci: int, tile: int) -> bool:
 	if ci < 0 or ci >= _hand_cols.size():
 		return false
 	var col: Array = _hand_cols[ci]
-	if col.size() >= 4:
+	if col.is_empty() or col.size() >= 4:
 		return false
+	if col.count(tile) == col.size():
+		return true
 	var base: int = Rules.round_of(tile) * 3
 	var others: Array = []
 	for k in 3:
@@ -430,7 +622,7 @@ func _drop_col_at(pos: Vector2) -> int:
 	var best: int = -1
 	var best_d := 1e9
 	for ci in _hand_cols.size():
-		if ci == from_col or ci >= _hand_layout.size() or not _col_forms_sentence(ci, tile):
+		if ci == from_col or ci >= _hand_layout.size() or not _col_accepts_tile(ci, tile):
 			continue
 		var frame: Transform2D = _hand_layout[ci].frame
 		var local := frame.affine_inverse() * pos
@@ -445,7 +637,10 @@ func _drop_col_at(pos: Vector2) -> int:
 
 
 func _handle_tap(pos: Vector2) -> void:
-	if _fan_hand and _can_drag_hand():
+	if screen == "table" and game.result != null and not hide_result and not _sealed:
+		_skip_score()
+		return
+	if _fan_hand and _can_discard_hand():
 		var slot := _hand_slot_at(pos)
 		if not slot.is_empty():
 			game.tap_card(slot.index)
@@ -470,17 +665,19 @@ func _toast_msg(msg: String) -> void:
 func _draw() -> void:
 	_pull_mask.visible = false
 	_hot.clear()
+	_action_hits.clear()
 	var in_game := screen == "table"
 	var t := clampf((_time - _opening_t) / OPENING_DURATION, 0, 1) if screen == "opening" else 0.0
-	draw_scene(0.0 if in_game else 1.0 - smoothstep(0.16, 0.94, t))
+	draw_scene(0.0 if in_game else 1.0 - smoothstep(0.16, 0.94, t), _scene_time)
 	if in_game:
 		# 用上一帧的手牌位置创建动画，再更新这帧的手牌布局。
 		if game.focus != null and game.focus.seq != _focus_seq_seen:
 			_focus_seq_seen = game.focus.seq
 			_focus_t = _time
 			_build_fx()
+		_prepare_marks()
 		_draw_table_panels()
-		draw_tray(game.wall)
+		_draw_recent_discards()
 		_draw_seat_melds(Rules.ME)
 		_draw_seat_melds(Rules.OPP)
 		_draw_seat_melds(Rules.OPP2)
@@ -490,14 +687,20 @@ func _draw() -> void:
 		_draw_hand()
 		_draw_action_fx()
 		_draw_drag_fx()
+		if _returning != null:
+			var d: Dictionary = _returning.drag
+			var p := clampf((_time - _returning.t0) / RETURN_TIME, 0, 1)
+			var easing := 1.0 - exp(-6.0 * p) * cos(5.3 * p)
+			var pos: Vector2 = _returning.from.lerp(d.start, easing)
+			_draw_moving_card(_drag_pose(d, pos), d.tile)
 	else:
 		_draw_ready(t)
 		if screen == "opening":
 			return
 	_draw_side_buttons()
-	if in_game and game.result == null:
+	if in_game and game.result == null and not _show_rules and not _show_settings:
 		_draw_actions()
-	if in_game and _deal_active and game.result == null:
+	if in_game and _deal_active and game.result == null and not _reduced_motion:
 		_draw_deal_cards()
 	if _show_settings:
 		_draw_settings()
@@ -519,40 +722,51 @@ func _draw() -> void:
 
 func _draw_table_panels(enter := 1.0) -> void:
 	var remaining := 1.0 - enter
-	draw_set_transform(Vector2.UP * 52 * remaining)
-	rrect(Rect2(503, 12, 274, 36), PANEL, 18, TRIM, 1)
-	txt_c("绍胡  ·  练习场    第 %d / %d 局" % [game.game_no, game.rules.config.games_per_room], 640, 36, 17, C_CREAM)
+	if screen == "table":
+		draw_tray(game.wall, game.game_no, game.rules.config.games_per_room)
 	draw_set_transform(Vector2.DOWN * 86 * remaining)
-	_draw_player(Rules.ME, Rect2(24, 646, 54, 54), Color("a04a2c"))
+	_draw_player(Rules.ME, SELF_RECT)
 	draw_set_transform(Vector2.RIGHT * 190 * remaining)
-	_draw_player(Rules.OPP, AVATAR_RECT, Color("435369"))
+	_draw_player(Rules.OPP, AVATAR_RECT)
 	draw_set_transform(Vector2.LEFT * 190 * remaining)
-	_draw_player(Rules.OPP2, AVATAR2_RECT, Color("386858"))
+	_draw_player(Rules.OPP2, AVATAR2_RECT)
 	draw_set_transform(Vector2.ZERO)
 
 
-func _draw_player(seat: int, av: Rect2, tint: Color) -> void:
+func _seat_active(seat: int) -> bool:
+	if game.dealing or game.result != null or not game.running:
+		return false
+	if seat == Rules.ME:
+		return game.my_turn or game.pending_claim != null
+	if game.pending_claim != null or game.current_seat != seat:
+		return false
+	return game.engine.phase in [SdrGame.Phase.TURN, SdrGame.Phase.DISCARD_ONLY]
+
+
+func _draw_player(seat: int, av: Rect2) -> void:
 	var right := seat == Rules.OPP
 	var me := seat == Rules.ME
-	var panel := Rect2(av.position.x - (98 if right else 8), av.position.y - 8, 160, 70)
-	var active := not game.dealing and game.result == null and (
-		(game.my_turn or game.pending_claim != null) if me else
-		(game.current_seat == seat and game.pending_claim == null and game.turn_remaining > 0))
-	rrect(panel, PANEL, 12, C_GOLD if active else TRIM, 2 if active else 1)
-	rrect(av, tint, 8, TRIM, 1)
-	var name_text: String = game.names[seat]
-	txt_c(name_text.right(1) if seat == Rules.OPP2 else name_text.left(1), av.get_center().x, av.position.y + 39, 34, C_CREAM, BRUSH)
-	var x := panel.position.x + (14 if right else 76)
-	txt(name_text, x, panel.position.y + 29, 18, C_CREAM)
+	var center := av.get_center()
+	var panel := Rect2(center.x - (130 if right else 22), center.y - 29, 152, 58)
+	var active := _seat_active(seat)
+	var mood := Portraits.mood_for(seat, active, game.result)
+	var pulse := 0.0
+	if active and not _reduced_motion:
+		pulse = 0.5 + 0.5 * sin(_scene_time * 3.4)
+	rrect(panel, Color("0a2226ed"), 13, C_GOLD if active else TRIM, 1)
+	_portraits.draw(self, seat, center, av.size.x * 0.5, mood, pulse)
+	var x := panel.position.x + (16 if right else 68)
+	txt(game.names[seat], x, panel.position.y + 24, 18, C_CREAM)
 	if me:
-		rrect(Rect2(x + 45, panel.position.y + 10, 23, 23), Color("ac3c26"), 5)
-		txt_c("庄", x + 56, panel.position.y + 27, 15, C_CREAM)
-	var shown: Array = game.hands[seat]
-	if me and game.dealing:
-		shown = _deal_order.slice(0, shown.size())
-	var hu: float = game.rules.analyze(shown, game.melds[seat]).hu
-	txt("胡息", x, panel.position.y + 54, 14, C_CREAM)
-	txt_c(_hu_text(hu), x + 54, panel.position.y + 55, 20, C_GOLD)
+		rrect(Rect2(x + 44, panel.position.y + 5, 22, 22), Color("ac3c26"), 4)
+		txt_c("庄", x + 55, panel.position.y + 22, 15, C_CREAM)
+		var shown: Array = game.hands[seat]
+		if game.dealing:
+			shown = _deal_order.slice(0, shown.size())
+		var hu: float = game.rules.analyze(shown, game.melds[seat]).hu
+		txt("%s / %d 胡" % [_hu_text(hu), game.threshold(seat)], x, panel.position.y + 47, 15, C_GOLD)
+	else:
+		txt("明组  %d" % game.melds[seat].size(), x, panel.position.y + 47, 15, Color("ced9c2"))
 	if active and not game.can_self_hu and game.pending_claim == null and game.turn_remaining > 0:
 		var cx := panel.position.x - 32 if right else panel.end.x + 32
 		var cy := panel.get_center().y
@@ -567,12 +781,65 @@ func _draw_side_buttons() -> void:
 		return
 	_add_hot(SETTINGS_RECT, func():
 		if not _show_rules:
+			_clear_hover()
 			_show_settings = not _show_settings)
 	if screen != "table" or (game.result != null and not hide_result):
 		return
-	rrect(COUNTS_TOGGLE, PANEL, 10, TRIM, 1)
-	txt_c("隐藏牌表" if _show_counts else "显示牌表", COUNTS_TOGGLE.get_center().x, 36, 16, C_CREAM)
-	_add_hot(COUNTS_TOGGLE, func(): _show_counts = not _show_counts)
+	if game.dealing:
+		return
+	var toggle := _counts_button()
+	rrect(toggle, PANEL, 9, TRIM, 1)
+	if _show_counts:
+		txt_c("收起", toggle.get_center().x, toggle.position.y + 24, 15, C_CREAM)
+	else:
+		txt_c("牌", toggle.get_center().x, toggle.position.y + 35, 24, C_CREAM, BRUSH)
+		txt_c("表", toggle.get_center().x, toggle.position.y + 63, 24, C_CREAM, BRUSH)
+	_add_hot(toggle, func():
+		_show_counts = not _show_counts
+		_save_preferences())
+
+
+func _counts_button() -> Rect2:
+	return Rect2(1200, 311, 64, 38) if _show_counts else COUNTS_TOGGLE
+
+
+func _prepare_marks() -> void:
+	_match_tile = -1
+	_claim_marks.clear()
+	if not _assist or game.result != null or game.dealing or _show_settings or _show_rules:
+		return
+	if game.pending_claim != null:
+		var preview: Dictionary = _hints.claims(game).get(_hover_action, {})
+		if not preview.is_empty():
+			var needed: Array = preview.pair.duplicate()
+			# 与移除手牌、取动画起点的先后次序一致，三张同字碰出时只亮两张。
+			for slot in _hand_slots:
+				if slot.tile in needed:
+					_claim_marks[slot.index] = true
+					needed.erase(slot.tile)
+			return
+	if _drag != null:
+		_match_tile = _drag.tile
+	else:
+		var index := _hover_index if _hover_index >= 0 else game.selected_index
+		if index >= 0 and index < game.hands[Rules.ME].size():
+			_match_tile = game.hands[Rules.ME][index]
+
+
+func _draw_recent_discards() -> void:
+	if game.dealing or game.result != null or not _assist or _match_tile < 0:
+		return
+	var end := game.river.size()
+	if _fx != null and _fx.kind == "discard":
+		end -= 1
+	if end <= 0:
+		return
+	txt("最近弃牌", 20, 306, 15, C_CREAM)
+	var start := maxi(0, end - 6)
+	for i in range(start, end):
+		var tile: int = game.river[i]
+		var center := Vector2(35 + (i - start) * 36, 338)
+		draw_long_card(center, Vector2(29, 40), 0.0, tile, 0.0, tile == _match_tile)
 
 
 func _draw_seat_melds(seat: int) -> void:
@@ -582,7 +849,8 @@ func _draw_seat_melds(seat: int) -> void:
 			continue
 		var m = ms[mi]
 		for i in 3:
-			draw_card_head(_meld_slot_rect(seat, mi, i), m.tiles[i])
+			var rect := _meld_slot_rect(seat, mi, i)
+			draw_long_card(rect.get_center(), rect.size, 0, m.tiles[i], 0, m.tiles[i] == _match_tile)
 
 
 func _count_rect(tile: int) -> Rect2:
@@ -603,6 +871,8 @@ func _draw_counts() -> void:
 	for col in [1, 2]:
 		draw_rect(Rect2(_count_rect(col).position, Vector2(1, grid.size.y)), Color("ddc99b36"))
 	for tile in counts.size():
+		if tile == _match_tile:
+			rrect(_count_rect(tile).grow(-1), Color("98662393"), 5, C_GOLD, 1)
 		var c := _count_rect(tile).get_center()
 		var ink := Color("ffac91") if Rules.is_red(tile) else C_CREAM
 		var exhausted := counts[tile] == 0
@@ -611,16 +881,90 @@ func _draw_counts() -> void:
 		txt_c(str(counts[tile]), c.x + 14, c.y + 7, 20, muted if exhausted else C_GOLD)
 
 
+func _wait_text(discard: int) -> String:
+	var report := _hints.waits(game, discard)
+	var live: Array = report.live
+	if not live.is_empty():
+		var words := PackedStringArray()
+		for item in live:
+			words.append("%s ×%d" % [Rules.char_of(item.tile), item.count])
+		if live.size() == 1:
+			return "听「%s」　·　未见 %d 张" % [Rules.char_of(live[0].tile), live[0].count]
+		return "听牌　·　未见 " + "　".join(words)
+	if not report.short.is_empty():
+		var best: Dictionary = report.short[0]
+		for item in report.short:
+			if item.hu > best.hu:
+				best = item
+		return "来「%s」仅 %s 胡，还差 %s 胡" % [Rules.char_of(best.tile), _hu_text(best.hu),
+			_hu_text(game.threshold(Rules.ME) - best.hu)]
+	if not report.spent.is_empty():
+		return "可补齐的牌已全部见过"
+	return ""
+
+
+func _turn_hint() -> String:
+	if not _assist or game.pending_claim != null or game.can_self_hu:
+		return game.hint_text()
+	var hand: Array = game.hands[Rules.ME]
+	var melds: Array = game.melds[Rules.ME]
+	var limit := game.threshold(Rules.ME)
+	if game.my_turn:
+		if _match_tile >= 0:
+			var wait := _wait_text(_match_tile)
+			if not wait.is_empty():
+				return "打「%s」　%s" % [Rules.char_of(_match_tile), wait]
+		var shape = _hints.shape(game)
+		if shape != null and shape.hu < limit:
+			return "牌型已齐　·　%s 胡，还差 %s 胡" % [_hu_text(shape.hu), _hu_text(limit - shape.hu)]
+		if game.rules.analyze(hand, melds).hu >= limit and shape == null:
+			return "胡息已够　·　牌型未齐"
+		return "请出牌"
+	return _wait_text(-1)
+
+
 func _draw_hint() -> void:
-	if _deal_active or _drag != null:
+	if _deal_active or _drag != null or game.result != null or _draw_in_flight():
 		return
-	var text := game.hint_text()
-	if text != "" and game.result == null:
-		if _fx != null and _fx.kind == "discard" and game.pending_claim == null:
-			return
-		var w := tw(text, 18) + 36.0
-		rrect(Rect2(640 - w * 0.5, HINT_Y, w, 32), PANEL, 16, TRIM, 1)
-		txt_c(text, 640, HINT_Y + 23, 18, C_CREAM)
+	var response := game.pending_claim != null or game.can_self_hu
+	if _fx != null and _fx.kind == "discard" and not response and _fx_progress() < 1.0:
+		return
+	var line := _turn_hint()
+	if response and not game.can_self_hu:
+		line = "%s 打出「%s」" % [game.names[game.pending_claim.from], Rules.char_of(game.pending_claim.tile)]
+		if _assist and _hover_action in ["chi", "peng"]:
+			var estimate: Dictionary = _hints.claims(game).get(_hover_action, {})
+			if not estimate.is_empty():
+				line += "　·　%s后 %s 胡" % ["吃" if _hover_action == "chi" else "碰", _hu_text(estimate.hu)]
+	var size := 19
+	while size > 13 and tw(line, size) > 735:
+		size -= 1
+	if not line.is_empty():
+		var w := tw(line, size) + 40.0
+		var y := HINT_Y if response or not game.my_turn else 224.0
+		rrect(Rect2(640 - w * 0.5, y, w, 36), PANEL, 12, TRIM, 1)
+		txt_c(line, 640, y + 25, size, C_GOLD if "听" in line or "差" in line else C_CREAM)
+	if _match_tile >= 0:
+		var count: int = game.unseen_counts()[_match_tile]
+		var content := "%s　未见 %d 张" % [Rules.char_of(_match_tile), count]
+		var x := 640.0
+		var y := 308.0
+		var index := _hover_index if _hover_index >= 0 else game.selected_index
+		for slot in _hand_slots:
+			if slot.index == index:
+				x = clampf(slot.rect.get_center().x, 326, 954)
+				break
+		# 靠近当前列，但避开左右相邻牌头。桌心有来牌时给按钮留出空间。
+		if not response and game.my_turn:
+			y = 550.0
+			for slot in _hand_slots:
+				var bounds: Rect2 = slot.pose * slot.local_rect
+				if bounds.end.x >= x - 80 and bounds.position.x <= x + 80:
+					y = minf(y, bounds.position.y - 53.0)
+		if response or (_fx != null and _fx.kind == "discard"):
+			x = minf(x, 524)
+		rrect(Rect2(x - 74, y, 148, 34), PANEL, 10, TRIM, 1)
+		txt_c(content, x, y + 23, 16, C_CREAM)
 
 
 func _hand_col_count(tile: int) -> int:
@@ -709,14 +1053,15 @@ func _column_layout(ci: int, n: int) -> Dictionary:
 
 
 func _hand_rect(area: Rect2, row: int, rows: int, selected_row: int) -> Rect2:
+	var lift := 12.0 if _reduced_motion else 12.0 * smoothstep(0.0, 0.13, _time - _selected_at)
 	if not _fan_hand:
 		var y := area.end.y - 84.0 - (rows - 1 - row) * (84.0 - FLAT_OVERLAP)
-		return Rect2(area.position.x, y - (12.0 if selected_row == row else 0.0), 60, 84)
+		return Rect2(area.position.x, y - (lift if selected_row == row else 0.0), 60, 84)
 	# 抬牌时把它上方的牌一同让开，避免盖住相邻的字。
-	var top := row * FAN_BAND - (12.0 if row <= selected_row else 0.0)
+	var top := row * FAN_BAND - (lift if row <= selected_row else 0.0)
 	var bottom := (row + 1) * FAN_BAND if row < rows - 1 else FAN_HEIGHT
 	if row < selected_row:
-		bottom -= 12.0
+		bottom -= lift
 	return Rect2(area.position.x, top, area.size.x, bottom - top)
 
 
@@ -804,11 +1149,12 @@ func _draw_hand() -> void:
 				_incoming.target = slot
 				show_body = true
 				continue
-			if (_drag != null and _drag.index == idx) or (_release != null and _release.index == idx):
+			if (_drag != null and _drag.index == idx) or (_release != null and _release.index == idx) \
+					or (_returning != null and _returning.drag.index == idx):
 				show_body = true
 				continue
 			pile.append(slot)
-			if not _fan_hand and game.my_turn and not game.can_self_hu and not draw_flying:
+			if not _fan_hand and _can_discard_hand():
 				_add_hot(local.grow_individual(0, 6, 0, 6), game.tap_card.bind(idx))
 		_draw_hand_column(pile, layout.area.end.y, show_body)
 		column_start += col.size()
@@ -828,8 +1174,20 @@ func _draw_hand_column(pile: Array[Dictionary], bottom: float, show_body: bool) 
 				end_y = pile[i + 1].local_rect.position.y + (0.0 if _fan_hand else FLAT_OVERLAP)
 			face.size.y = maxf(face.size.y, minf(CARD_SIZE.y, end_y - face.position.y))
 		slot.face_rect = face
+		var hover: float = _hover_weights.get(slot.index, 0.0)
+		var pressed: bool = _press != null and _press.slot.index == slot.index and _drag == null
+		var offset := 2.0 if pressed and not _reduced_motion else -4.0 * hover
+		if slot.selected:
+			offset = 0.0
+		pose = pose.translated_local(Vector2(0, offset))
+		var marked: bool = _claim_marks.has(slot.index) or _match_tile == slot.tile
 		draw_long_card(pose * face.get_center(), face.size, pose.get_rotation(), slot.tile,
-			0.0, slot.selected, slot.drawn, _fan_hand, slot.local_rect.size.y)
+			0.0 if pressed else hover * 0.24, slot.selected or marked, slot.drawn, _fan_hand, slot.local_rect.size.y)
+		if marked or (_assist and _match_tile >= 0 and Rules.round_of(slot.tile) == Rules.round_of(_match_tile)):
+			draw_set_transform_matrix(pose)
+			var bar := Rect2(face.position + Vector2(5, 1), Vector2(face.size.x - 10, 3))
+			rrect(bar, C_GOLD_DEEP if marked else Color("4fa88e"), 1)
+			draw_set_transform(Vector2.ZERO)
 
 
 func _draw_curve_arrow(from: Vector2, to: Vector2, col: Color) -> void:
@@ -852,24 +1210,26 @@ func _draw_drag_fx() -> void:
 	if _drag == null:
 		return
 	var pos: Vector2 = _drag.pos
-	var above: bool = pos.y < DISCARD_LINE_Y
+	var can_discard: bool = _drag.discard and _can_discard_hand()
+	var above: bool = can_discard and pos.y < DISCARD_LINE_Y
 	# 出牌虚线
 	var line_col: Color = Color(1.0, 0.86, 0.45, 0.95) if above else Color(1, 1, 1, 0.82)
 	var dx := 244.0
 	while dx < 1036.0:
 		draw_line(Vector2(dx, DISCARD_LINE_Y), Vector2(min(dx + 9.0, 1036.0), DISCARD_LINE_Y), line_col, 2.0, true)
 		dx += 17.0
-	var tip: String = "松手出牌" if above else "划出虚线出牌"
-	txt_outline_c(tip, 923, DISCARD_LINE_Y - 16.0, 17, line_col if above else C_CREAM, Color(0.03, 0.08, 0.18, 0.88))
-	_draw_curve_arrow(Vector2(993, DISCARD_LINE_Y + 68.0), Vector2(993, DISCARD_LINE_Y - 36.0), line_col)
-	if not above:
-		txt_outline_c("拖到虚线下方：放入能凑成原句的列", 640, DISCARD_LINE_Y + 26.0, 14, Color(1, 1, 1, 0.82), Color(0.03, 0.08, 0.18, 0.82))
+	var tip: String = ("松手出牌" if above else "划出虚线出牌") if can_discard else "当前仅可理牌"
+	txt_outline_c(tip, 923 if can_discard else 360, DISCARD_LINE_Y - 16.0, 17, line_col if above else C_CREAM, Color(0.03, 0.08, 0.18, 0.88))
+	if can_discard:
+		_draw_curve_arrow(Vector2(993, DISCARD_LINE_Y + 68.0), Vector2(993, DISCARD_LINE_Y - 36.0), line_col)
+	if pos.y >= DISCARD_LINE_Y:
+		txt_outline_c("拖到虚线下方：合并同字或凑成原句", 640, DISCARD_LINE_Y + 26.0, 14, Color(1, 1, 1, 0.82), Color(0.03, 0.08, 0.18, 0.82))
 		var hover: int = _drop_col_at(pos)
 		var tile_id: int = int(_drag.tile)
 		var from_col: int = int(_drag.col)
 		var any_valid: bool = false
 		for ci in _hand_cols.size():
-			if ci == from_col or ci >= _hand_layout.size() or not _col_forms_sentence(ci, tile_id):
+			if ci == from_col or ci >= _hand_layout.size() or not _col_accepts_tile(ci, tile_id):
 				continue
 			any_valid = true
 			var rr: Rect2 = _hand_layout[ci].area
@@ -882,7 +1242,7 @@ func _draw_drag_fx() -> void:
 				rrect(rr.grow(4.0), Color(1, 1, 1, 0.05), 12, Color(0.75, 0.95, 0.8, 0.5), 1)
 			draw_set_transform(Vector2.ZERO)
 		if not any_valid:
-			txt_outline_c("当前没有可凑成原句的列", 640, DISCARD_LINE_Y + 58.0, 14, Color(1, 0.85, 0.7, 0.9), Color(0.03, 0.08, 0.18, 0.8))
+			txt_outline_c("当前没有可合并的列", 640, DISCARD_LINE_Y + 58.0, 14, Color(1, 0.85, 0.7, 0.9), Color(0.03, 0.08, 0.18, 0.8))
 	var pose := _drag_pose(_drag, pos)
 	_draw_moving_card(pose, _drag.tile, above)
 
@@ -905,7 +1265,10 @@ func _draw_actions() -> void:
 		var radius := 38.0 if accent else (30.0 if action == "pass" else 35.0)
 		var t := clampf((_time - _action_t - i * 0.024) / 0.19, 0, 1)
 		var scale_in := 1.0 + (1.0 - t) * 0.18 - sin(PI * t) * 0.11
-		draw_coin(c, radius * scale_in, label[action], Color(colors[action]), accent)
+		var hover := _hover_action == action
+		if hover:
+			draw_circle(c, radius + 6, Color("ffd87742"))
+		draw_coin(c, radius * (1.0 if _reduced_motion else scale_in), label[action], Color(colors[action]), accent or hover)
 		if action == "pass":
 			var ratio := clampf(remaining / duration, 0, 1)
 			var ink := C_GOLD if remaining > 3 else Color("ffae84")
@@ -915,8 +1278,14 @@ func _draw_actions() -> void:
 			var tile: int = game.pending_claim.tile
 			var preview := Rules.char_of(tile).repeat(3) if action == "peng" else Rules.round_name(tile)
 			txt_c(preview, c.x, c.y + 61, 17, C_CREAM)
+			if _assist:
+				var estimate: Dictionary = _hints.claims(game).get(action, {})
+				if not estimate.is_empty():
+					var delta_color := C_GOLD if estimate.delta >= 0 else Color("ffbe9c")
+					txt_c("%s 胡" % _signed_hu_text(estimate.delta), c.x, c.y - 51, 17, delta_color)
 		# 动画只改变绘制大小，触控区域和过牌按钮位置始终固定。
 		var hit := Rect2(c - Vector2(39, 39), Vector2(78, 78))
+		_action_hits[action] = hit
 		if self_draw:
 			_add_hot(hit, game.declare_self_hu if action == "self" else game.skip_self_hu)
 		else:
@@ -924,6 +1293,9 @@ func _draw_actions() -> void:
 
 
 func _start_opening() -> void:
+	if _reduced_motion:
+		_begin_game()
+		return
 	screen = "opening"
 	_opening_t = _time
 	_hot.clear()
@@ -983,7 +1355,7 @@ func _draw_ready(t: float) -> void:
 	for i in [0, 2, 1]:
 		_draw_title_card(i, t)
 	if t > 0.86:
-		draw_tray(Rules.CHARS.length() * game.rules.config.copies_per_tile, smoothstep(0.86, 0.99, t))
+		draw_tray(Rules.CHARS.length() * game.rules.config.copies_per_tile, game.game_no, game.rules.config.games_per_room)
 	var fade := smoothstep(0.0, 0.26, t)
 	if fade < 1.0:
 		var dy := 24.0 * fade
@@ -1004,12 +1376,14 @@ func _draw_ready(t: float) -> void:
 		_show_rules = true)
 
 
-func _row_toggle(label: String, y: float, on: bool, fn: Callable) -> void:
-	txt(label, 468, y + 5, 16, C_CREAM)
-	var sw := Rect2(770, y - 15, 54, 28)
-	rrect(sw, Color("ffd447") if on else Color(1, 1, 1, 0.16), 14)
-	draw_circle(Vector2(770 + (40.0 if on else 14.0), y - 1), 10, Color("fbf7ee"))
-	_add_hot(Rect2(468, y - 22, 370, 44), fn)
+func _row_toggle(label: String, x: float, y: float, on: bool, fn: Callable) -> void:
+	txt(label, x, y + 5, 16, C_CREAM)
+	var sw := Rect2(x + 119, y - 14, 48, 26)
+	rrect(sw, C_GOLD if on else Color(1, 1, 1, 0.16), 13)
+	draw_circle(Vector2(x + (154 if on else 132), y - 1), 9, BOOK_INK if on else C_CREAM)
+	_add_hot(Rect2(x - 8, y - 22, 186, 44), func():
+		fn.call()
+		_save_preferences())
 
 
 func _setting_choice(button: Rect2, label: String, active: bool, fn: Callable) -> void:
@@ -1022,12 +1396,18 @@ func _setting_choice(button: Rect2, label: String, active: bool, fn: Callable) -
 func _draw_settings() -> void:
 	_hot.clear()
 	draw_rect(Rect2(0, 0, 1280, 720), Color(0, 0, 0, 0.45))
-	var panel_height := 524 if screen == "table" else 466
-	rrect(Rect2(420, 100, 440, panel_height), Color("102a26"), 16, C_GOLD_DEEP, 2)
-	rrect(Rect2(420, 100, 440, 54), Color("1c4039"), 16)
-	txt_c("设置", 640, 135, 21, C_CREAM)
-	_row_toggle("振动反馈", 183, _vibrate, func(): _vibrate = not _vibrate)
-	_row_toggle("红字角标（色弱友好）", 238, _colorblind, func(): _colorblind = not _colorblind)
+	var panel_height := 570 if screen == "table" else 512
+	rrect(Rect2(420, 54, 440, panel_height), Color("102a26"), 16, C_GOLD_DEEP, 2)
+	rrect(Rect2(420, 54, 440, 54), Color("1c4039"), 16)
+	txt_c("设置", 640, 90, 21, C_CREAM)
+	_row_toggle("纸牌音效", 452, 140, _sounds.enabled, func():
+		_sounds.enabled = not _sounds.enabled
+		_sounds.play("tap"))
+	_row_toggle("振动反馈", 660, 140, _vibrate, func(): _vibrate = not _vibrate)
+	_row_toggle("牌局辅助", 452, 190, _assist, func(): _assist = not _assist)
+	_row_toggle("色弱角标", 660, 190, _colorblind, func(): _colorblind = not _colorblind)
+	_row_toggle("减少动画", 452, 240, _reduced_motion, func(): _reduced_motion = not _reduced_motion)
+	_row_toggle("展开牌表", 660, 240, _show_counts, func(): _show_counts = not _show_counts)
 	txt("握牌方式", 468, 308, 16, C_CREAM)
 	rrect(FLAT_GRIP.merge(FAN_GRIP).grow(3), Color("091f1d"), 12, TRIM, 1)
 	_setting_choice(FLAT_GRIP, "平铺", not _fan_hand, _set_grip.bind(false))
@@ -1058,7 +1438,7 @@ func _draw_settings() -> void:
 	rrect(b3, Color("ffd447"), 23)
 	txt_c("关闭", 640, b3.position.y + 29, 17, Color("2a1c08"))
 	_add_hot(b3, func(): _show_settings = false)
-	txt_c("上大人 · Godot 版 v1.0", 640, panel_height + 72, 12, Color(1, 1, 1, 0.4))
+	txt_c("上大人 · Godot 版 v1.0", 640, panel_height + 26, 12, Color(1, 1, 1, 0.4))
 
 
 func _hu_text(hu: float) -> String:
@@ -1084,7 +1464,7 @@ func _rules_text() -> String:
 		"吃碰：%s，%s。胡优先于碰，碰优先于吃。吃碰后出一张，当轮不可胡。" % [chi if cfg.allow_chi else "不可吃", peng],
 		"过牌：点击「过」直接放弃本次吃、碰或胡的机会。",
 		"出牌：按住手牌拖过虚线松手，或点选后再次点击。新摸的牌左上角有红点。",
-		"理牌：在虚线下方把牌拖到可凑成原句的列，每列最多 4 张。",
+		"理牌：在虚线下方拖牌，合并同字或凑成原句，每列最多 4 张。等待时也可理牌。",
 		"计时：出牌 %d 秒，吃碰胡选择 %d 秒，超时自动处理。" % [SdrGame.TURN_TIME, SdrGame.CLAIM_TIME],
 	])
 	return "· " + "\n· ".join(lines)
@@ -1139,30 +1519,113 @@ func _result_columns(seat: int) -> Array:
 	return out
 
 
-func _draw_winning_hand(columns: Array) -> void:
-	var spacing := minf(110.0, 600.0 / maxi(1, columns.size() - 1))
-	for i in columns.size():
-		var col: Dictionary = columns[i]
-		var x := 473 + (i - (columns.size() - 1) * 0.5) * spacing
+const SCORE_START := 0.66
+const SCORE_STEP := 0.105
+const SEAL_DELAY := 0.20
+
+
+func _start_score() -> void:
+	var res = game.result
+	_score_start = _time
+	_review = false
+	_scored = 0
+	_sealed = res.draw
+	_score_columns = [] if res.draw else _result_columns(res.winner_seat)
+	_winning_tile = -1
+	if not res.draw:
+		if not res.self_draw and not game.river.is_empty():
+			_winning_tile = game.river.back()
+		elif game.focus != null and game.focus.kind == "draw" and game.focus.seat == res.winner_seat:
+			_winning_tile = game.focus.tile
+		# 胡牌可同时出现在多个组里。只标一张暗手里的牌，绝不标到已亮出的明组。
+		for col in _score_columns:
+			if not col.exposed and _winning_tile in col.tiles:
+				col.winning = col.tiles.find(_winning_tile)
+				break
+	if _reduced_motion:
+		_skip_score()
+		if not res.draw:
+			_sounds.play("seal")
+
+
+func _skip_score() -> void:
+	_scored = _score_columns.size()
+	_sealed = true
+	_score_start = _time - 10.0
+	queue_redraw()
+
+
+func _seal_time() -> float:
+	return SCORE_START + (_score_columns.size() - 1) * SCORE_STEP + SEAL_DELAY
+
+
+func _tick_score() -> void:
+	if _sealed:
+		return
+	var elapsed := _time - _score_start
+	var steps := clampi(1 + floori((elapsed - SCORE_START) / SCORE_STEP), 0, _score_columns.size())
+	if steps > _scored:
+		_scored = steps
+		_sounds.play("tap", 0.86 + 0.055 * _scored, -3.0)
+	if elapsed >= _seal_time():
+		_sealed = true
+		_sounds.play("seal")
+
+
+func _score_total() -> float:
+	var total := 0.0
+	for i in _scored:
+		total += _score_columns[i].hu
+	return total
+
+
+func _draw_winning_hand() -> void:
+	var n := _score_columns.size()
+	var spacing := minf(143.0, 1000.0 / maxi(1, n))
+	var width := minf(74.0, spacing * 0.7)
+	var elapsed := _time - _score_start
+	for i in n:
+		var col: Dictionary = _score_columns[i]
+		var settled := i < _scored
+		var offset := (i - (n - 1) * 0.5) * spacing
+		var unfold := smoothstep(0.08, 0.48, elapsed)
+		var x := 640.0 + offset * lerpf(0.80, 1.0, unfold)
+		var hit := clampf((elapsed - SCORE_START - i * SCORE_STEP) / 0.22, 0.0, 1.0)
+		var lift := 10 * sin(PI * hit)
 		var tiles: Array = col.tiles
 		for j in tiles.size():
-			draw_card_head(Rect2(x - 20, 288 - (tiles.size() - j - 1) * 54, 40, 55), tiles[j])
+			var winning: bool = j == col.get("winning", -1)
+			var y := 374.0 - (tiles.size() - j - 1) * 80.0 * unfold - lift
+			draw_long_card(Vector2(x, y), Vector2(width, 84), 0.0, tiles[j], lift / 32, winning)
 		var kind := "对子" if tiles.size() == 2 else ("明句" if col.exposed else "暗句")
 		if tiles.size() == 3 and tiles[0] == tiles[1]:
 			kind = "明克" if col.exposed else "暗克"
-		var label := "%s +%s" % [kind, _hu_text(col.hu)] if col.hu > 0 else kind
-		txt_c(label, x, 370, 16, C_INK_RED if col.hu else BOOK_MUTED)
+		txt_c(kind, x, 450, 17, BOOK_MUTED)
+		if settled:
+			txt_c(_signed_hu_text(col.hu), x, 491 - lift, 32, C_INK_RED if col.hu else BOOK_MUTED, BRUSH)
+	if _sealed:
+		var jing := 0.0
+		for col in _score_columns:
+			jing += game.rules.jing_hu(col.tiles, col.exposed)
+		var detail := "句克 %s 胡　·　精牌 %s 胡" % [_hu_text(game.result.hu - jing), _hu_text(jing)]
+		if _winning_tile >= 0:
+			detail = "胡「%s」　　" % Rules.char_of(_winning_tile) + detail
+		txt_c(detail, 640, 540, 19, BOOK_MUTED)
 
 
 func _draw_settlement_hand(seat: int, y: float) -> void:
-	txt(game.names[seat], 134, y + 24, 22, BOOK_INK)
-	var hu: float = game.rules.analyze(game.hands[seat], game.melds[seat]).hu
-	txt("%s · %s 胡" % ["庄" if seat == Rules.ME else "闲", _hu_text(hu)], 134, y + 50, 15, BOOK_MUTED)
-	var x := 226.0
-	for col in _result_columns(seat):
+	var mood := Portraits.mood_for(seat, false, game.result)
+	_portraits.draw(self, seat, Vector2(173, y + 39), 39, mood)
+	txt(game.names[seat], 232, y + 24, 21, BOOK_INK)
+	var hu: float = game.result.hu if seat == game.result.winner_seat else game.rules.analyze(game.hands[seat], game.melds[seat]).hu
+	txt("%s · %s 胡" % ["庄" if seat == Rules.ME else "闲", _hu_text(hu)], 232, y + 53, 15, BOOK_MUTED)
+	var x := 327.0
+	var cols := _result_columns(seat)
+	var step := minf(23.0, (820.0 - x - 5.0 * cols.size()) / game.rules.config.win_tile_count())
+	for col in cols:
 		for tile in col.tiles:
-			draw_card_head(Rect2(x, y + 9, 22, 32), tile)
-			x += 23
+			draw_card_head(Rect2(x, y + 20, step - 1, (step - 1) * 1.45), tile)
+			x += step
 		x += 5
 
 
@@ -1180,12 +1643,10 @@ func _draw_bill(columns: Array) -> void:
 		txt("无人胡牌，本局不计分", 886, 283, 17, BOOK_MUTED)
 	else:
 		var y := 230.0
-		var step := minf(34.0, 200.0 / maxi(1, columns.size()))
+		var step := minf(32.0, 191.0 / maxi(1, columns.size()))
 		for col in columns:
-			if col.hu == 0:
-				continue
 			txt(_group_label(col), 886, y, 20, BOOK_INK)
-			txt_r("+%s 胡" % _hu_text(col.hu), 1138, y, 19, C_INK_RED)
+			txt_r("%s 胡" % _signed_hu_text(col.hu), 1138, y, 19, C_INK_RED)
 			y += step
 		txt("%s起胡线   %d 胡" % ["庄家" if res.winner_seat == Rules.ME else "闲家", res.threshold], 886, 440, 17, BOOK_MUTED)
 	rrect(Rect2(886, 461, 252, 1), BOOK_LINE, 0)
@@ -1202,35 +1663,47 @@ func _draw_result() -> void:
 	draw_texture_rect(PAPER, page, false)
 	rrect(page.grow(-11), Color.TRANSPARENT, 2, BOOK_LINE, 1)
 	rrect(Rect2(108, 135, 1064, 2), BOOK_LINE, 0)
-	rrect(Rect2(850, 156, 1, 392), BOOK_LINE, 0)
 	rrect(Rect2(108, 569, 1064, 1), BOOK_LINE, 0)
 	txt("第 %d / %d 局" % [game.game_no, game.rules.config.games_per_room], 136, 105, 18, BOOK_MUTED)
 	var title := "流局" if res.draw else "%s  %s" % [res.winner_name, "自摸" if res.self_draw else "接胡"]
-	txt_c(title, 640, 115, 43, BOOK_INK, BRUSH)
 	if not res.draw:
+		var pose := Portraits.Mood.WIN if _sealed else Portraits.Mood.THINK
+		_portraits.draw(self, res.winner_seat, Vector2(491, 96), 31, pose)
+	txt_c(title, 640, 115, 43, BOOK_INK, BRUSH)
+	if _sealed and not res.draw:
 		var won: bool = res.winner_seat == Rules.ME
 		var ink := C_INK_RED if won else BOOK_MUTED
-		draw_set_transform(Vector2(766, 97), -0.11)
+		var scale_in := 1.0 + 0.58 * (1.0 - smoothstep(0, 0.13, _time - _score_start - _seal_time()))
+		draw_set_transform(Vector2(766, 97), -0.11, Vector2.ONE * scale_in)
 		rrect(Rect2(-20, -20, 40, 40), Color.TRANSPARENT, 4, ink, 2)
 		rrect(Rect2(-17, -17, 34, 34), Color.TRANSPARENT, 2, ink, 1)
 		txt_c("胜" if won else "负", 0, 10, 28, ink, BRUSH)
 		draw_set_transform(Vector2.ZERO)
-	txt_r("我的得分", 1040, 105, 18, BOOK_MUTED)
-	txt_r(_signed_hu_text(res.fan), 1140, 111, 34, C_INK_RED if res.fan > 0 else BOOK_INK)
-	var cols: Array = [] if res.draw else _result_columns(res.winner_seat)
+	if res.draw or _review:
+		rrect(Rect2(850, 156, 1, 392), BOOK_LINE, 0)
+		_draw_bill(_score_columns)
+		for seat in Rules.SEATS:
+			var y := 182 + seat * 128
+			rrect(Rect2(134, y - 14, 678, 1), BOOK_LINE, 0)
+			_draw_settlement_hand(seat, y)
+	else:
+		_draw_winning_hand()
+	txt_r("起胡 %d" % res.threshold, 1014, 105, 17, BOOK_MUTED)
+	txt_r("%s 胡" % _hu_text(_score_total()), 1150, 112, 36, C_INK_RED, BRUSH)
+	if not _sealed:
+		txt_c("轻点跳过", 640, 628, 18, BOOK_MUTED)
+		return
+	txt_r("我的得分  %s" % _signed_hu_text(res.fan), 864, 629, 21, C_INK_RED if res.fan > 0 else BOOK_INK)
+	var buttons := [TABLE_RECT, SHARE_RECT]
+	var labels := ["查看牌桌", "分享"]
 	if not res.draw:
-		_draw_winning_hand(cols)
-	_draw_bill(cols)
-	var y := 170 if res.draw else 401
-	for seat in Rules.SEATS:
-		if seat == res.winner_seat:
-			continue
-		rrect(Rect2(134, y - 14, 678, 1), BOOK_LINE, 0)
-		_draw_settlement_hand(seat, y)
-		y += 133 if res.draw else 85
-	for button in [TABLE_RECT, SHARE_RECT]:
+		buttons.append(REVIEW_RECT)
+		labels.append("返回结算" if _review else "复盘")
+		_add_hot(REVIEW_RECT, func(): _review = not _review)
+	for i in buttons.size():
+		var button: Rect2 = buttons[i]
 		rrect(button, Color("fffbef82"), 8, BOOK_LINE, 1)
-		txt_c("查看牌桌" if button == TABLE_RECT else "分享", button.get_center().x, 628, 20, BOOK_INK)
+		txt_c(labels[i], button.get_center().x, 628, 20, BOOK_INK)
 	_add_hot(TABLE_RECT, func():
 		hide_result = true)
 	_add_hot(SHARE_RECT, _share_result)
@@ -1241,7 +1714,7 @@ func _draw_result() -> void:
 
 
 func _fx_progress() -> float:
-	if _fx == null:
+	if _reduced_motion or _fx == null:
 		return 1.0
 	var dur := CLAIM_FLY
 	if _fx.kind == "draw":
@@ -1343,7 +1816,7 @@ func _build_fx() -> void:
 				var arr2: Array = _hand_cache.get(t, [])
 				var cnt: int = int(hand_used.get(t, 0))
 				if arr2.size() > cnt:
-					from_rect2 = arr2[arr2.size() - 1 - cnt]
+					from_rect2 = arr2[cnt]
 				else:
 					from_rect2 = Rect2(560, 600, 60, 84)
 				hand_used[t] = cnt + 1
@@ -1395,7 +1868,15 @@ func _draw_action_fx() -> void:
 			_draw_moving_card(_deal_pose(slot.pull_rect, slot.pose.get_rotation(), p), _fx.tile)
 	elif _fx.kind == "discard":
 		var pose := _release_pose(_fx.release, p) if _fx.release != null else _discard_pose(_fx.from, _fx.angle, _fx.seat, p)
-		_draw_moving_card(pose, _fx.tile)
+		if p >= 1.0 and not _reduced_motion:
+			# 纸面接触绒布，金边在落点短暂消退。
+			if not _fx.has("landed"):
+				_fx.landed = _time
+			var fade := smoothstep(0, 0.19, _time - _fx.landed)
+			if fade < 1.0:
+				rrect(CENTER_RECT.grow(3.0 + 4.0 * fade), Color.TRANSPARENT, 6,
+					Color(C_GOLD, (1.0 - fade) * 0.72), 2)
+		_draw_moving_card(pose, _fx.tile, _match_tile == _fx.tile and p >= 1.0)
 	else:
 		if p >= 1.0:
 			return
@@ -1452,6 +1933,7 @@ func _draw_deal_cards() -> void:
 
 
 func _begin_game() -> void:
+	_clear_interaction()
 	_release = null
 	screen = "table"
 	hide_result = false
@@ -1497,6 +1979,7 @@ func _argument(prefix: String) -> String:
 
 
 func _demo_base() -> void:
+	_clear_interaction()
 	_release = null
 	screen = "table"
 	_deal_active = false
@@ -1649,6 +2132,8 @@ func _run_demo(demo: String, shot: String) -> void:
 	elif demo == "settings":
 		_show_settings = true
 	if shot != "":
+		if game.result != null:
+			_skip_score()
 		await get_tree().create_timer(0.10 if demo in ["draw", "deal", "discard", "peng"] else 0.45).timeout
 		await get_tree().process_frame
 		await get_tree().process_frame
