@@ -2,6 +2,7 @@ extends SceneTree
 ## 规则与对局引擎自检：godot --headless --path godot --script res://tests/test_rules.gd
 
 var _fail := 0
+var rules := Rules.new()
 
 
 func _check(cond: bool, msg: String) -> void:
@@ -14,14 +15,17 @@ func _check(cond: bool, msg: String) -> void:
 
 func _initialize() -> void:
 	print("== 规则测试 ==")
-	var win_hand := [0, 0, 0, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 21, 21, 23, 23]
-	var w = Rules.find_wins(win_hand, [])
+	var win_hand := [0, 0, 0, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 23, 23]
+	var w = rules.find_wins(win_hand, [], rules.threshold(Rules.ME))
 	_check(w != null, "胡牌牌型可识别")
-	_check(w != null and w.hu == 12, "胡数 = 上大人克6 + 原句3 + 原句3 = 12 (实际 %s)" % (str(w.hu) if w != null else "null"))
-	_check(w != null and w.groups.size() == 6 and w.pairs.size() == 2, "6 组 + 2 口")
-	var bad_hand := [0, 0, 0, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 21, 22, 23, 23]
-	_check(Rules.find_wins(bad_hand, []) == null, "散牌不能胡")
-	var a = Rules.analyze(win_hand, [])
+	_check(w != null and w.hu == 12, "胡数 = 上克6 + 原句3 + 原句3 = 12 (实际 %s)" % (str(w.hu) if w != null else "null"))
+	_check(w != null and w.groups.size() == 6 and w.pairs == [[23, 23]], "6 组 + 1 个对子")
+	var previous := win_hand.slice(0, 15) + [23, 23]
+	_check(rules.find_wins(previous, [], rules.threshold(Rules.ME)) == null, "旧版 17 张五组一对即使有 12 胡也不能胡")
+	var bad_hand := [0, 0, 0, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 22, 23]
+	_check(rules.find_wins(bad_hand, [], rules.threshold(Rules.ME)) == null, "散牌不能胡")
+	_check_early_pairs()
+	var a = rules.analyze(win_hand, [])
 	_check(a.hu == 12 and a.done == 6, "analyze: 6 轮成型、12 胡 (实际 hu=%d done=%d)" % [a.hu, a.done])
 
 	print("== 手牌列分组 ==")
@@ -46,20 +50,65 @@ func _initialize() -> void:
 	quit(0 if _fail == 0 else 1)
 
 
+func _check_early_pairs() -> void:
+	# 上上、孔孔孔、化化化、七十士、尔小生、佳作仁、八九子
+	var hand := [0, 0, 3, 3, 3, 6, 6, 6, 9, 10, 11, 12, 13, 14, 18, 19, 20, 15, 16, 17]
+	var low := [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 23, 23]
+	var old := [0, 1, 2, 3, 4, 5, 8, 8, 8, 15, 16, 17, 18, 18, 18, 23, 23, 23, 14, 14, 22, 22]
+	var game := SdrGame.new()
+	game.hands[Rules.OPP] = old.slice(0, -1)
+	_check(game.engine.win_for(Rules.OPP, 22) == null, "未央原 22 张六组两对即使有 12 胡也不能接胡")
+	_check(rules.find_wins(low, [], rules.threshold(Rules.ME)) == null, "六组一对仅 9 胡不成立")
+	for seat in Rules.SEATS:
+		_check(game.threshold(seat) == 12, "座位 %d 起胡线为 12 胡" % seat)
+		game.hands[seat] = low.duplicate()
+		_check(game.engine.win_for(seat) == null, "座位 %d 不足 12 胡不能自摸" % seat)
+		game.hands[seat].pop_back()
+		_check(game.engine.win_for(seat, 23) == null, "座位 %d 不足 12 胡不能接胡" % seat)
+		if seat == Rules.ME:
+			_check("hu" not in SdrGame.claim_options(game.engine.claim_actions(Rules.ME, 23, Rules.OPP)), "未达起胡线不显示胡牌选项")
+		game.hands[seat] = hand.duplicate()
+		var w = game.engine.win_for(seat)
+		_check(w != null and w.hu == 12 and w.pairs == [[0, 0]], "座位 %d 留上上作对可自摸" % seat)
+		game.hands[seat].pop_back()
+		w = game.engine.win_for(seat, 17)
+		_check(w != null and w.hu == 12, "座位 %d 可接胡子" % seat)
+	_check("hu" in SdrGame.claim_options(game.engine.claim_actions(Rules.ME, 17, Rules.OPP)), "本家可选择接胡子")
+	game.free()
+
+	var melds := [{"type": Rules.MELD_PENG, "tiles": [3, 3, 3]}]
+	var rest := [6, 6, 6, 9, 10, 11, 12, 13, 14, 18, 19, 20, 15, 16, 17]
+	var win = rules.find_wins([0, 0] + rest, melds, rules.threshold(Rules.ME))
+	_check(win != null and win.hu == 12 and win.pairs == [[0, 0]], "明碰计入六组，暗手只留一对")
+	win = rules.find_wins([0, 0, 1, 1, 1, 2, 2, 2] + rest.slice(6), melds, rules.threshold(Rules.ME))
+	_check(win != null and win.hu == 18, "可组原句时也能留上上作对，拆出大克和人克")
+	_check(rules.find_wins([0, 0, 1, 1] + rest.slice(2), melds, rules.threshold(Rules.ME)) == null, "两对加散牌不能胡")
+	var ambiguous := [0, 0, 0, 1, 1, 1, 2, 2, 2, 9, 10, 11, 12, 13, 14, 15, 16, 17, 23, 23]
+	win = rules.find_wins(ambiguous, [], rules.threshold(Rules.ME))
+	_check(win != null and win.hu == 18, "同牌能拆三句或三克时选择最高胡数")
+	_check(rules.analyze(ambiguous, []).hu == 18, "牌桌胡息与最高分拆解一致")
+
+
 func _check_unseen() -> void:
 	var game := SdrGame.new()
 	game.hands[Rules.ME] = [0, 0, 1, 1, 1, 1]
 	game.hands[Rules.OPP] = [0, 0, 2]
 	var counts := game.unseen_counts()
 	_check(counts.size() == 24 and counts[0] == 2 and counts[1] == 0 and counts[2] == 4, "按每字四张减本家手牌，不扣对手暗手")
-	game._play_tile(Rules.ME, 0)
+	game.engine.phase = SdrGame.Phase.TURN
+	game.engine.step([{"type": "discard", "seat": Rules.ME, "tile": 0}])
 	_check(game.unseen_counts() == counts, "自己的牌从手中打出，未见数不变")
-	game._claim_meld(Rules.OPP, [0, 0])
+	game.engine.step([{"type": "peng", "seat": Rules.OPP, "tile": 0, "pair": [0, 0]},
+		{"type": "pass", "seat": Rules.OPP2, "tile": 0}])
 	_check(game.unseen_counts()[0] == 0, "对手碰牌只扣新亮出的两张")
-	game.wall_tiles = [2, 2]
-	game._draw_to(Rules.OPP2)
+	game.engine.wall_tiles = [2, 2]
+	game.engine.phase = SdrGame.Phase.DRAW
+	game.engine.current_seat = Rules.OPP2
+	game.engine.step()
 	_check(game.unseen_counts()[2] == 4, "对手摸牌不改变未见数")
-	game._draw_to(Rules.ME)
+	game.engine.phase = SdrGame.Phase.DRAW
+	game.engine.current_seat = Rules.ME
+	game.engine.step()
 	_check(game.unseen_counts()[2] == 3, "本家摸牌立即扣除")
 	game.free()
 
@@ -70,10 +119,10 @@ func _check_river() -> void:
 		root.add_child(game)
 		game.sleep_scale = 0.0
 		game.running = true
+		game.engine.phase = SdrGame.Phase.TURN
 		# 本家和下家先各打一张「上」，上家再打出可吃或碰的「八」。
 		game.hands[Rules.ME] = [0, 5, 16, 17] if action == "chi" else [0, 5, 15, 15]
-		game.wall_tiles = [15, 0]
-		game.wall = game.wall_tiles.size()
+		game.engine.wall_tiles = [15, 0]
 		game._run_game(game._run_id)
 		var saw_claim := false
 		var before: Array[int] = []
@@ -152,4 +201,4 @@ func _auto_play(games: int) -> void:
 	_check(finished == games, "完成 %d 局自动对局 (实际 %d, guard %d)" % [games, finished, guard])
 	_check(finished == games, "逐帧核对全部 24 种牌的未见张数")
 	for r in results:
-		_check(r.draw or (r.win != null and r.hu >= r.threshold), "结算合法（达起胡线）")
+		_check(r.draw or (r.win != null and r.win.groups.size() == 6 and r.win.pairs.size() == 1 and r.hu >= 12 and r.threshold == 12), "结算合法（六组一对且达到 12 胡）")

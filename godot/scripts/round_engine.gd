@@ -1,0 +1,246 @@
+extends RefCounted
+## 同步单局引擎。step 一次推进一个阶段，不读取时钟、场景树、玩家偏好或 AI。
+## 主动回合提交一个动作，响应阶段同时提交两家的动作，发牌和摸牌阶段无需输入。
+enum Phase { IDLE, DEAL, TURN, CLAIM, DISCARD_ONLY, DRAW, FINISHED }
+const PRIORITY := {"pass": 0, "chi": 1, "peng": 2, "hu": 3}
+
+var rules: Rules
+var hands: Array = [[], [], []]
+var melds: Array = [[], [], []]
+var river: Array[int] = []
+var wall_tiles: Array = []
+var phase := Phase.IDLE
+var current_seat := Rules.ME
+var result: Variant = null
+var _dealt := 0
+
+
+func _init(table_rules: Rules) -> void:
+	rules = table_rules
+
+
+## 不指定牌序时只在开局洗牌；指定牌序时从数组尾部依次发牌，方便重放。
+func start(deck: Array = []) -> bool:
+	if not deck.is_empty():
+		if deck.size() != Rules.CHARS.length() * rules.config.copies_per_tile:
+			return false
+		for t in Rules.CHARS.length():
+			if deck.count(t) != rules.config.copies_per_tile:
+				return false
+	hands = [[], [], []]
+	melds = [[], [], []]
+	river.clear()
+	wall_tiles = deck.duplicate()
+	if deck.is_empty():
+		for t in Rules.CHARS.length():
+			for _copy in rules.config.copies_per_tile:
+				wall_tiles.append(t)
+		wall_tiles.shuffle()
+	result = null
+	current_seat = Rules.ME
+	_dealt = 0
+	phase = Phase.DEAL
+	return true
+
+
+## 搜索分支共享只读规则表，所有可变牌局数据分别复制。
+func fork():
+	var branch = get_script().new(rules)
+	branch.hands = hands.duplicate(true)
+	branch.melds = melds.duplicate(true)
+	branch.river = river.duplicate()
+	branch.wall_tiles = wall_tiles.duplicate()
+	branch.phase = phase
+	branch.current_seat = current_seat
+	branch.result = result.duplicate(true) if result != null else null
+	branch._dealt = _dealt
+	return branch
+
+
+func opening_hand(seat: int) -> Array[int]:
+	var hand: Array[int] = []
+	if phase != Phase.DEAL or _dealt != 0 or seat < 0 or seat >= Rules.SEATS:
+		return hand
+	for i in range(seat, rules.config.opening_count(Rules.SEATS), Rules.SEATS):
+		hand.append(wall_tiles[-1 - i])
+	return hand
+
+
+func unseen_counts(seat: int) -> Array[int]:
+	var counts: Array[int] = []
+	counts.resize(Rules.CHARS.length())
+	counts.fill(rules.config.copies_per_tile)
+	for t in hands[seat]:
+		counts[t] -= 1
+	for t in river:
+		counts[t] -= 1
+	for groups in melds:
+		for group in groups:
+			for t in group.tiles:
+				counts[t] -= 1
+	return counts
+
+
+func win_for(seat: int, tile := -1) -> Variant:
+	var hand: Array = hands[seat] if tile < 0 else hands[seat] + [tile]
+	return rules.find_wins(hand, melds[seat], rules.threshold(seat))
+
+
+func claim_actions(seat: int, tile: int, from_seat: int) -> Array:
+	if seat == from_seat or seat < 0 or seat >= Rules.SEATS or from_seat < 0 or from_seat >= Rules.SEATS:
+		return []
+	if tile < 0 or tile >= Rules.CHARS.length():
+		return []
+	var options := []
+	if win_for(seat, tile) != null:
+		options.append({"type": "hu", "seat": seat, "tile": tile})
+	var cfg := rules.config
+	var hand: Array = hands[seat]
+	if melds[seat].size() < cfg.win_groups and hand.size() > 2:
+		if cfg.allow_peng and hand.count(tile) >= 2:
+			options.append({"type": "peng", "seat": seat, "tile": tile, "pair": [tile, tile]})
+		if cfg.allow_chi and (not cfg.chi_only_previous or seat == (from_seat + 1) % Rules.SEATS):
+			var base := Rules.round_of(tile) * 3
+			var pair := [base, base + 1, base + 2]
+			pair.erase(tile)
+			if pair[0] in hand and pair[1] in hand:
+				options.append({"type": "chi", "seat": seat, "tile": tile, "pair": pair})
+	options.append({"type": "pass", "seat": seat, "tile": tile})
+	return options
+
+
+## 同时接胡时保留本家优先权，再按座位编号裁决。吃碰同级也按此顺序。
+static func _beats(a: Dictionary, b: Dictionary) -> bool:
+	if a.type == b.type:
+		return a.seat < b.seat
+	return PRIORITY[a.type] > PRIORITY[b.type]
+
+
+## 已有响应只用于隐藏不可能生效的按钮。裁决时仍校验所有原始选择。
+func legal_actions(seat: int, committed: Array = []) -> Array:
+	if seat < 0 or seat >= Rules.SEATS:
+		return []
+	if phase == Phase.CLAIM and seat != current_seat:
+		var options := claim_actions(seat, river.back(), current_seat)
+		if committed.is_empty():
+			return options
+		var replies := []
+		for action in options:
+			var possible := true
+			for other in committed:
+				if action.type != "pass" and _beats(other, action):
+					possible = false
+					break
+			if possible:
+				replies.append(action)
+		return replies
+	if seat != current_seat or phase not in [Phase.TURN, Phase.DISCARD_ONLY]:
+		return []
+	if phase == Phase.TURN and win_for(seat) != null:
+		return [{"type": "self", "seat": seat}, {"type": "pass", "seat": seat}]
+	var options := []
+	var seen := {}
+	for tile in hands[seat]:
+		if not seen.has(tile):
+			options.append({"type": "discard", "seat": seat, "tile": tile})
+			seen[tile] = true
+	return options
+
+
+## 返回本步需要提交选择的座位。发牌、摸牌由 step 自动推进。
+func actors() -> Array[int]:
+	var seats: Array[int] = []
+	if phase == Phase.CLAIM:
+		for s in Rules.SEATS:
+			if s != current_seat:
+				seats.append(s)
+	elif phase in [Phase.TURN, Phase.DISCARD_ONLY]:
+		seats.append(current_seat)
+	return seats
+
+
+## 仅暴露当前座位能看到的牌和合法动作，策略没有对手暗手、牌墙或引擎引用。
+func decision_for(seat: int) -> Dictionary:
+	if seat < 0 or seat >= Rules.SEATS:
+		return {}
+	return {"actions": legal_actions(seat), "hand": hands[seat].duplicate(),
+		"melds": melds[seat].duplicate(true), "unseen": unseen_counts(seat),
+		"threshold": rules.threshold(seat)}
+
+
+func _draw(seat: int) -> int:
+	var tile: int = wall_tiles.pop_back()
+	hands[seat].append(tile)
+	hands[seat].sort()
+	return tile
+
+
+func _finish(seat := -1, self_draw := false) -> Dictionary:
+	var draw := seat < 0
+	var win: Variant = null if draw else win_for(seat, -1 if self_draw else river.back())
+	var hu: int = 0 if draw else win.hu
+	result = {"draw": draw, "win": win, "hu": hu, "threshold": rules.threshold(Rules.ME if draw else seat),
+		"fan": hu if seat == Rules.ME else -hu, "winner_seat": seat, "self_draw": self_draw}
+	phase = Phase.FINISHED
+	return {"kind": "finished", "seat": seat}
+
+
+func _resolve(actions: Array) -> Dictionary:
+	var best: Dictionary = actions[0]
+	for action in actions:
+		if _beats(action, best):
+			best = action
+	if best.type == "hu":
+		return _finish(best.seat)
+	if best.type == "pass":
+		current_seat = (current_seat + 1) % Rules.SEATS
+		phase = Phase.DRAW
+		return {"kind": "pass"}
+	var tile: int = river.pop_back()
+	current_seat = best.seat
+	for t in best.pair:
+		hands[current_seat].erase(t)
+	melds[current_seat].append(Rules.meld_from_action(best))
+	phase = Phase.DISCARD_ONLY
+	return {"kind": best.type, "seat": current_seat, "tile": tile}
+
+
+## 非法动作返回空字典。整批响应验证通过后才会修改牌局。
+func step(actions: Array = []) -> Dictionary:
+	if phase in [Phase.IDLE, Phase.FINISHED]:
+		return {}
+	if phase in [Phase.DEAL, Phase.DRAW]:
+		if not actions.is_empty():
+			return {}
+		if phase == Phase.DEAL:
+			var seat := _dealt % Rules.SEATS
+			var tile := _draw(seat)
+			_dealt += 1
+			if _dealt == rules.config.opening_count(Rules.SEATS):
+				phase = Phase.TURN
+			return {"kind": "deal", "seat": seat, "tile": tile}
+		if wall_tiles.is_empty():
+			return _finish()
+		phase = Phase.TURN
+		return {"kind": "draw", "seat": current_seat, "tile": _draw(current_seat)}
+	if actions.size() != (Rules.SEATS - 1 if phase == Phase.CLAIM else 1):
+		return {}
+	var seen := {}
+	for action in actions:
+		if not action is Dictionary or not action.get("seat") is int:
+			return {}
+		if seen.has(action.seat) or action not in legal_actions(action.seat):
+			return {}
+		seen[action.seat] = true
+	if phase == Phase.CLAIM:
+		return _resolve(actions)
+	var chosen: Dictionary = actions[0]
+	if chosen.type == "self":
+		return _finish(current_seat, true)
+	if chosen.type == "pass":
+		phase = Phase.DISCARD_ONLY
+		return {"kind": "pass"}
+	hands[current_seat].erase(chosen.tile)
+	river.append(chosen.tile)
+	phase = Phase.CLAIM
+	return {"kind": "discard", "seat": current_seat, "tile": chosen.tile}

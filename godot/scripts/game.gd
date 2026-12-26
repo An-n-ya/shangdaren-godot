@@ -1,15 +1,19 @@
 class_name SdrGame
 extends Node
-## 三人「上大人」对局引擎：本家（庄，玩家） vs 两位闲家（未央、阿杰，AI）。
-## 规则沿用：6 组 + 2 口胡牌，庄 12 胡 / 闲 11 胡起胡，荤克 +6 胡、荤原句 +3 胡；
+## 牌桌控制器。收集玩家和 AI 的选择，把同步引擎返回的事件交给视图，并安排演出时间。
 ## 拆开成型组或有吃碰不选而过牌时二次确认，防误操作。
 
 signal changed
-signal discard_made(value: int)
+signal turn_choice(choice: Dictionary)
+signal round_event(event: Dictionary)
 signal discard_committed(hand_index: int)
 signal claim_made(choice: String)
 signal deal_prepared(opening_hand: Array[int])
 signal deal_made(seat: int, tile: int)
+
+const RoundEngine := preload("res://scripts/round_engine.gd")
+const Phase := RoundEngine.Phase
+const Strategy := preload("res://scripts/strategy.gd")
 
 const TURN_TIME := 20.0
 const CLAIM_TIME := 15.0
@@ -17,27 +21,34 @@ const AI_THINK := 0.85
 const DISCARD_FLIGHT := 0.48
 const AI_DISCARD_FLIGHT := 0.32
 const DISCARD_HOLD := 0.16
-const OPENING_COUNT := 64
 const DEAL_SPEED := 2.0
 const DEAL_INTERVAL := 0.074 / DEAL_SPEED
 const DEAL_FLIGHT := DEAL_INTERVAL * Rules.SEATS
 
 const ME := Rules.ME
-const OPP := Rules.OPP
-const OPP2 := Rules.OPP2
 
+var sleep_scale := 1.0
+var ai_level := Strategy.Level.V2
+var rules: Rules
+var _strategy: Strategy
 var names := ["洋洋", "未央", "阿杰"]
 var ids := ["603331", "402585", "318702"]
-var hands: Array = [[], [], []]
-var melds: Array = [[], [], []]
-## 打出时立即入列，吃碰时移入明牌。只记录牌字。
-var river: Array[int] = []
-var wall_tiles: Array = []
-var wall := 0
+var engine: RoundEngine
+var hands: Array:
+	get: return engine.hands
+var melds: Array:
+	get: return engine.melds
+var river: Array[int]:
+	get: return engine.river
+var wall_tiles: Array:
+	get: return engine.wall_tiles
+var wall: int:
+	get: return engine.wall_tiles.size()
+var current_seat: int:
+	get: return engine.current_seat
 var game_no := 1
 
-var focus: Variant = null  # {tile, label, seq}
-var current_seat := ME
+var focus: Variant = null  # {kind, seat, tile, seq}
 var pending_claim: Variant = null  # {tile, from, options}
 var selected_index := -1
 var confirm: Variant = null
@@ -56,6 +67,13 @@ var _run_id := 0
 var _turn_ticking := false
 var _claim_ticking := false
 var _focus_seq := 0
+var _auto_discard := false
+
+
+func _init(source: RuleSet = Rules.DEFAULT) -> void:
+	rules = Rules.new(source)
+	_strategy = Strategy.new(rules)
+	engine = RoundEngine.new(rules)
 
 
 func _process(delta: float) -> void:
@@ -65,7 +83,7 @@ func _process(delta: float) -> void:
 		if turn_remaining <= 0.0 and my_turn:
 			confirm = null
 			_turn_ticking = false
-			discard_made.emit(-3)
+			turn_choice.emit({"type": "timeout"})
 	if _claim_ticking:
 		claim_remaining = max(0.0, claim_remaining - delta)
 		changed.emit()
@@ -76,22 +94,17 @@ func _process(delta: float) -> void:
 
 
 func threshold(seat: int) -> int:
-	return 12 if seat == ME else 11
+	return rules.threshold(seat)
 
 
-func start() -> void:
+func start(deck: Array = []) -> void:
+	if not engine.start(deck):
+		push_error("指定牌序与本桌牌组不符")
+		return
 	_run_id += 1
-	var rid: int = _run_id
+	var rid := _run_id
 	running = true
-	var deck: Array = []
-	for t in 24:
-		deck.append_array([t, t, t, t])
-	deck.shuffle()
-	wall_tiles = deck
-	hands = [[], [], []]
-	melds = [[], [], []]
-	river.clear()
-	wall = wall_tiles.size()
+	_auto_discard = false
 	focus = null
 	pending_claim = null
 	selected_index = -1
@@ -104,38 +117,27 @@ func start() -> void:
 	can_self_hu = false
 	_turn_ticking = false
 	_claim_ticking = false
-	current_seat = ME
 	dealing = true
 	changed.emit()
 	await _deal_cards(rid)
 	if rid != _run_id or not running:
 		return
 	dealing = false
-	wall = wall_tiles.size()
 	changed.emit()
 	_run_game(rid)
 
 
-## 逐张发牌：本家与两位闲家轮流各领一张，本家 22 张、闲家各 21 张，共 64 张，牌墙剩 32 张。
+## 逐张发牌：本家与两位闲家轮流各领一张，庄家多领一张先出牌。
 func _deal_cards(rid: int) -> void:
-	# 按 pop_back 的顺序只预读本家的起始牌，牌墙和三家的实际发牌顺序不变。
-	var opening_hand: Array[int] = []
-	for i in range(ME, OPENING_COUNT, Rules.SEATS):
-		opening_hand.append(wall_tiles[-1 - i])
-	deal_prepared.emit(opening_hand)
+	deal_prepared.emit(engine.opening_hand(ME))
 	var elapsed := 0.0
-	for i in OPENING_COUNT:
+	while engine.phase == Phase.DEAL:
 		if rid != _run_id or not running:
 			return
-		var seat: int = i % Rules.SEATS
-		var t: int = wall_tiles.pop_back()
-		wall = wall_tiles.size()
-		hands[seat].append(t)
-		hands[seat].sort()
-		deal_made.emit(seat, t)
-		changed.emit()
+		var event := engine.step()
+		_present(event)
 		# 每帧超出的时间留给下一张，避免低帧率下逐张累积延迟。最后一张完整落位再开局。
-		var interval := DEAL_FLIGHT if i == OPENING_COUNT - 1 else DEAL_INTERVAL
+		var interval := DEAL_INTERVAL if engine.phase == Phase.DEAL else DEAL_FLIGHT
 		var duration := interval * sleep_scale
 		while elapsed < duration:
 			await get_tree().process_frame
@@ -146,12 +148,12 @@ func _deal_cards(rid: int) -> void:
 
 
 func next_game() -> void:
-	game_no = game_no % Rules.GAMES_PER_ROOM + 1
+	game_no = game_no % rules.config.games_per_room + 1
 	start()
 
 
 func stop_to_ready() -> void:
-	river.clear()
+	engine = RoundEngine.new(rules)
 	focus = null
 	_run_id += 1
 	running = false
@@ -167,118 +169,20 @@ func stop_to_ready() -> void:
 	changed.emit()
 
 
-var sleep_scale := 1.0
-
-
 func _sleep(sec: float) -> void:
 	await get_tree().create_timer(sec * sleep_scale).timeout
 
 
-func _push_focus(tile: int, label: String, seat: int = ME) -> void:
-	_focus_seq += 1
-	focus = {"tile": tile, "label": label, "seat": seat, "seq": _focus_seq}
-	changed.emit()
+func unseen_counts(seat: int = ME) -> Array[int]:
+	return engine.unseen_counts(seat)
 
 
-func _draw_to(seat: int) -> int:
-	if wall_tiles.is_empty():
-		return -1
-	var t: int = wall_tiles.pop_back()
-	wall = wall_tiles.size()
-	hands[seat].append(t)
-	hands[seat].sort()
-	changed.emit()
-	return t
-
-
-func _win_for(seat: int) -> Variant:
-	var w = Rules.find_wins(hands[seat], melds[seat])
-	if w != null and w.hu >= threshold(seat):
-		return w
-	return null
-
-
-func _win_with(seat: int, tile: int) -> Variant:
-	var w = Rules.find_wins(hands[seat] + [tile], melds[seat])
-	if w != null and w.hu >= threshold(seat):
-		return w
-	return null
-
-
-func _pick_discard(seat: int) -> int:
-	var hand: Array = hands[seat]
-	var counts := []
-	counts.resize(24)
-	counts.fill(0)
-	for t in hand:
-		counts[t] += 1
-	var distinct: Array = []
-	for t in hand:
-		if not distinct.has(t):
-			distinct.append(t)
-	var best_tile: int = distinct[0]
-	var best_score := 999999
-	var cands: Array = []
-	for t in distinct:
-		var s := 0
-		var c: int = counts[t]
-		if c >= 3:
-			s += 100
-		elif c == 2:
-			s += 60
-		var r: int = t / 3
-		if counts[r * 3] > 0 and counts[r * 3 + 1] > 0 and counts[r * 3 + 2] > 0:
-			s += 80
-		if t % 3 == 0 and counts[t + 1] > 0:
-			s += 5
-		if t % 3 == 1 and counts[t - 1] > 0:
-			s += 5
-		if t % 3 == 2 and counts[t - 2] > 0:
-			s += 5
-		if s < best_score:
-			best_score = s
-			cands = [t]
-		elif s == best_score:
-			cands.append(t)
-	best_tile = cands[randi() % cands.size()]
-	return best_tile
-
-
-## 玩家能推知的未见张数，包括牌墙和对手暗手，不读取二者的牌面。
-func unseen_counts() -> Array[int]:
-	var counts: Array[int] = []
-	counts.resize(Rules.CHARS.length())
-	counts.fill(4)
-	for tile in hands[ME]:
-		counts[tile] -= 1
-	for tile in river:
-		counts[tile] -= 1
-	for groups in melds:
-		for group in groups:
-			for tile in group.tiles:
-				counts[tile] -= 1
-	return counts
-
-
-func _play_tile(seat: int, tile: int) -> void:
-	hands[seat].erase(tile)
-	river.append(tile)
-	_push_focus(tile, ("我" if seat == ME else names[seat]) + " 打出", seat)
-
-
-func _claim_meld(seat: int, pair: Array) -> void:
-	var tile: int = river.pop_back()
-	for t in pair:
-		hands[seat].erase(t)
-	var tiles := pair + [tile]
-	tiles.sort()
-	var peng: bool = pair[0] == pair[1]
-	melds[seat].append({"type": Rules.MELD_PENG if peng else Rules.MELD_SEQ, "tiles": tiles})
-	_push_focus(tile, ("我" if seat == ME else names[seat]) + (" 碰" if peng else " 吃"), seat)
+func _ai_action(seat: int) -> Dictionary:
+	return _strategy.decide(engine.decision_for(seat), ai_level)
 
 
 func tap_card(index: int) -> void:
-	if not my_turn or result != null or confirm != null:
+	if not my_turn or can_self_hu or result != null or confirm != null:
 		return
 	if index < 0 or index >= hands[ME].size():
 		return
@@ -290,7 +194,7 @@ func tap_card(index: int) -> void:
 
 
 func request_discard(index: int) -> void:
-	if not my_turn or result != null or confirm != null:
+	if not my_turn or can_self_hu or result != null or confirm != null:
 		return
 	if index < 0 or index >= hands[ME].size():
 		return
@@ -326,50 +230,32 @@ func _emit_discard(index: int) -> void:
 	discard_committed.emit(index)
 	selected_index = -1
 	changed.emit()
-	discard_made.emit(tile)
+	turn_choice.emit({"type": "discard", "tile": tile})
 
 
 func declare_self_hu() -> void:
 	if can_self_hu and pending_claim == null:
 		can_self_hu = false
 		_turn_ticking = false
-		discard_made.emit(-1)
+		turn_choice.emit({"type": "self"})
 
 
 func skip_self_hu() -> void:
 	if can_self_hu and pending_claim == null:
 		can_self_hu = false
-		discard_made.emit(-2)
+		turn_choice.emit({"type": "pass"})
 
 
-func chi_pair(tile: int) -> Variant:
-	var pos: int = tile % 3
-	var r: int = tile / 3
-	var others: Array = []
-	for k in 3:
-		if k != pos:
-			others.append(r * 3 + k)
-	var hand: Array = hands[ME]
-	if hand.count(others[0]) >= 1 and hand.count(others[1]) >= 1:
-		return [others[0], others[1]]
-	return null
-
-
-func claim_options(tile: int, from_seat: int) -> Array:
-	var opts: Array = []
-	var w = Rules.find_wins(hands[ME] + [tile], melds[ME])
-	if w != null and w.hu >= threshold(ME):
-		opts.append("hu")
-	if hands[ME].count(tile) >= 2:
-		opts.append("peng")
-	# 只能吃上家（本家上家为座位 2，即阿杰）打出的牌
-	if from_seat == OPP2 and chi_pair(tile) != null:
-		opts.append("chi")
+static func claim_options(actions: Array) -> Array:
+	var opts := []
+	for action in actions:
+		if action.type != "pass":
+			opts.append(action.type)
 	return opts
 
 
 func choose_claim(choice: String) -> void:
-	if pending_claim == null:
+	if pending_claim == null or (choice != "pass" and choice not in pending_claim.options):
 		return
 	if choice == "pass":
 		var must_peng: bool = "peng" in pending_claim.options
@@ -442,14 +328,14 @@ func hint_text() -> String:
 	return ""
 
 
-func _await_discard(allow_hu: bool) -> int:
+func _await_turn(allow_hu: bool) -> Dictionary:
 	var rid := _run_id
 	my_turn = true
 	can_self_hu = allow_hu
 	turn_remaining = TURN_TIME
 	_turn_ticking = true
 	changed.emit()
-	var val: int = await discard_made
+	var val: Dictionary = await turn_choice
 	if rid != _run_id:
 		return val
 	_turn_ticking = false
@@ -459,9 +345,8 @@ func _await_discard(allow_hu: bool) -> int:
 	return val
 
 
-func _await_claim(tile: int, from_seat: int) -> String:
+func _await_claim(tile: int, from_seat: int, opts: Array) -> String:
 	var rid := _run_id
-	var opts := claim_options(tile, from_seat)
 	if opts.is_empty():
 		return "pass"
 	claim_seq += 1
@@ -474,195 +359,100 @@ func _await_claim(tile: int, from_seat: int) -> String:
 		return "pass"
 	_claim_ticking = false
 	if choice == "timeout":
-		if "hu" in opts:
-			choice = "hu"
-		elif "peng" in opts:
-			choice = "peng"
-		elif "chi" in opts:
-			choice = "chi"
-		else:
-			choice = "pass"
+		choice = opts[0]
 	pending_claim = null
 	claim_remaining = 0.0
 	changed.emit()
 	return choice
 
 
-func _end_win(win: Dictionary, seat: int, self_draw: bool) -> void:
-	_turn_ticking = false
-	_claim_ticking = false
-	pending_claim = null
-	my_turn = false
-	can_self_hu = false
-	running = false
-	var hu: int = win.hu
-	result = {
-		"draw": false,
-		"win": win,
-		"threshold": threshold(seat),
-		"hu": hu,
-		"fan": hu if seat == ME else -hu,
-		"winner_seat": seat,
-		"self_draw": self_draw,
-		"winner_name": names[seat],
-	}
-	result_seq += 1
+## 动作只从本步引擎给出的候选中选取，手牌下标仅用于前端动画。
+func _player_action(options: Array, rid: int) -> Dictionary:
+	var choice: Dictionary
+	if engine.phase == Phase.CLAIM:
+		var kind := await _await_claim(river.back(), current_seat, claim_options(options))
+		choice = {"type": kind}
+	else:
+		var self_hu := options.any(func(action): return action.type == "self")
+		choice = await _await_turn(self_hu)
+		if rid != _run_id:
+			return {}
+		if choice.type == "timeout":
+			if not self_hu:
+				return _ai_action(ME)
+			# 自摸提示超时沿用自动弃牌，先过胡再由策略选牌。
+			_auto_discard = true
+			choice = {"type": "pass"}
+	for action in options:
+		if action.type == choice.type and (choice.type != "discard" or action.tile == choice.tile):
+			return action
+	return {}
+
+
+func _present(event: Dictionary) -> void:
+	match event.kind:
+		"deal":
+			deal_made.emit(event.seat, event.tile)
+		"finished":
+			_turn_ticking = false
+			_claim_ticking = false
+			pending_claim = null
+			my_turn = false
+			can_self_hu = false
+			running = false
+			result = engine.result.duplicate(true)
+			result.winner_name = "" if result.draw else names[result.winner_seat]
+			result_seq += 1
+		"draw", "discard", "chi", "peng":
+			_focus_seq += 1
+			focus = event.duplicate()
+			focus.seq = _focus_seq
+			drawn_tile = event.tile if event.kind == "draw" and event.seat == ME else -1
+			selected_index = -1
+			if event.kind == "draw" and event.seat != ME:
+				turn_remaining = 15.0
+				_turn_ticking = true
+	round_event.emit(event.duplicate())
 	changed.emit()
 
 
-func _end_draw() -> void:
-	_turn_ticking = false
-	_claim_ticking = false
-	pending_claim = null
-	my_turn = false
-	can_self_hu = false
-	running = false
-	result = {
-		"draw": true,
-		"win": null,
-		"threshold": threshold(ME),
-		"hu": 0,
-		"fan": 0,
-		"winner_seat": -1,
-		"self_draw": false,
-		"winner_name": "",
-	}
-	result_seq += 1
-	changed.emit()
-
-
-func _next_seat(seat: int) -> int:
-	return (seat + 1) % Rules.SEATS
+func _duration(event: Dictionary) -> float:
+	match event.kind:
+		"draw":
+			return 0.30 if event.seat == ME else AI_THINK
+		"discard":
+			return (DISCARD_FLIGHT if event.seat == ME else AI_DISCARD_FLIGHT) + DISCARD_HOLD
+		"chi", "peng":
+			return 0.42 if event.seat == ME else 0.52
+	return 0.0
 
 
 func _run_game(rid: int) -> void:
-	var seat := ME
-	var need_draw := false
-	var skip_hu := false
-	while result == null and rid == _run_id:
-		current_seat = seat
-		drawn_tile = -1
-		if seat == ME:
-			if need_draw:
-				var d := _draw_to(ME)
-				if d < 0:
-					_end_draw()
-					return
-				drawn_tile = d
-				_push_focus(d, "我 摸牌", ME)
-				await _sleep(0.30)
+	while running and rid == _run_id:
+		var actors := engine.actors()
+		var actions := []
+		for seat in actors:
+			if seat != ME:
+				actions.append(_ai_action(seat))
+		if ME in actors:
+			if _auto_discard:
+				_auto_discard = false
+				actions.append(_ai_action(ME))
+			else:
+				var chosen := await _player_action(engine.legal_actions(ME, actions), rid)
 				if rid != _run_id:
 					return
-			var win: Variant = null
-			if not skip_hu:
-				win = _win_for(ME)
-			skip_hu = false
-			var res: int = await _await_discard(win != null)
-			if rid != _run_id:
-				return
-			if res == -1:
-				if win != null:
-					_end_win(win, ME, true)
-					return
-				res = -2
-			if res == -2:
-				res = await _await_discard(false)
-				if rid != _run_id:
-					return
-			if res < 0:
-				res = _pick_discard(ME)
-			drawn_tile = -1
-			selected_index = -1
-			_play_tile(ME, res)
-			await _sleep(DISCARD_FLIGHT + DISCARD_HOLD)
-			if rid != _run_id:
-				return
-			# 两位闲家依次判断接胡 / 碰牌
-			for s in [OPP, OPP2]:
-				var w_ai: Variant = _win_with(s, res)
-				if w_ai != null:
-					_end_win(w_ai, s, false)
-					return
-			var peng_seat := -1
-			for s in [OPP, OPP2]:
-				if hands[s].count(res) >= 2 and randf() < 0.75:
-					peng_seat = s
-					break
-			if peng_seat >= 0:
-				_claim_meld(peng_seat, [res, res])
-				await _sleep(0.52)
-				if rid != _run_id:
-					return
-				seat = peng_seat
-				need_draw = false
-				skip_hu = true
-				continue
-			seat = OPP
-			need_draw = true
-			continue
-		# 闲家回合（未央 / 阿杰）
-		var nm: String = names[seat]
-		if need_draw:
-			var d3 := _draw_to(seat)
-			if d3 < 0:
-				_end_draw()
-				return
-			_push_focus(d3, nm + " 摸牌", seat)
-			turn_remaining = 15.0
-			_turn_ticking = true
-			changed.emit()
-			await _sleep(AI_THINK)
+				actions.append(chosen)
+		var event := engine.step(actions)
+		if event.is_empty():
+			push_error("引擎拒绝了本步操作：%s" % str(actions))
+			return
+		_present(event)
+		if rid != _run_id or not running:
+			return
+		var duration := _duration(event)
+		if duration > 0.0:
+			await _sleep(duration)
 			if rid != _run_id:
 				return
 			_turn_ticking = false
-		var ai_win: Variant = null
-		if not skip_hu:
-			ai_win = _win_for(seat)
-		skip_hu = false
-		if ai_win != null:
-			_end_win(ai_win, seat, true)
-			return
-		var dd := _pick_discard(seat)
-		_play_tile(seat, dd)
-		await _sleep(AI_DISCARD_FLIGHT + DISCARD_HOLD)
-		if rid != _run_id:
-			return
-		var other: int = 3 - seat  # 另一位闲家（两闲家座位 1 + 2 = 3）
-		var other_ai_hu: Variant = _win_with(other, dd)
-		var my_hu: Variant = _win_with(ME, dd)
-		if other_ai_hu != null and my_hu == null:
-			_end_win(other_ai_hu, other, false)
-			return
-		var choice := await _await_claim(dd, seat)
-		if rid != _run_id:
-			return
-		if choice == "hu":
-			if my_hu != null:
-				_end_win(my_hu, ME, false)
-				return
-		elif choice == "peng" or choice == "chi":
-			var pair = [dd, dd] if choice == "peng" else chi_pair(dd)
-			if pair != null:
-				_claim_meld(ME, pair)
-				await _sleep(0.42)
-				if rid != _run_id:
-					return
-				seat = ME
-				need_draw = false
-				skip_hu = true
-				continue
-		# 本家过牌后，另一位闲家仍可接胡或碰牌
-		if other_ai_hu != null:
-			_end_win(other_ai_hu, other, false)
-			return
-		if hands[other].count(dd) >= 2 and randf() < 0.75:
-			_claim_meld(other, [dd, dd])
-			await _sleep(0.52)
-			if rid != _run_id:
-				return
-			seat = other
-			need_draw = false
-			skip_hu = true
-			continue
-		seat = _next_seat(seat)
-		need_draw = true

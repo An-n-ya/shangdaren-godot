@@ -1,0 +1,19 @@
+[gd_resource type="Resource" script_class="RuleSet" load_steps=2 format=3]
+
+[ext_resource type="Script" path="res://scripts/rule_set.gd" id="1"]
+
+[resource]
+script = ExtResource("1")
+win_groups = 6
+win_pairs = 1
+copies_per_tile = 4
+games_per_room = 6
+dealer_min_hu = 12
+player_min_hu = 12
+scoring_rounds = Array[int]([0, 1, 2])
+sequence_hu = 3
+concealed_triplet_hu = 6
+exposed_triplet_hu = 6
+allow_chi = true
+chi_only_previous = true
+allow_peng = true

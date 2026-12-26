@@ -23,7 +23,7 @@ func _frames(n: int) -> void:
 
 func _initialize() -> void:
 	var scene: Node = load("res://scenes/Main.tscn").instantiate()
-	scene._grip_path = ""  # 隔离玩家本机偏好
+	scene._preferences_path = ""  # 隔离玩家本机偏好
 	root.add_child(scene)
 	await _frames(3)
 	var v = scene
@@ -77,13 +77,13 @@ func _initialize() -> void:
 	v._handle_tap(Vector2(1238, 30))
 	await _frames(2)
 	_check(v._show_settings, "设置按钮打开设置")
-	v._handle_tap(Vector2(640, 357))
+	v._handle_tap(Vector2(640, 415))
 	await _frames(2)
 	_check(v._show_rules and not v._show_settings, "设置进入规则速查")
 	v._handle_tap(Vector2(640, 638))
 	await _frames(2)
 	_check(not v._show_rules and v._show_settings, "规则返回设置")
-	v._handle_tap(Vector2(640, 415))
+	v._handle_tap(Vector2(640, 473))
 	await _frames(2)
 	_check(v.screen == "ready" and not v.game.running and not v._show_settings, "设置返回准备界面")
 
@@ -99,16 +99,19 @@ func _initialize() -> void:
 	_check(not v._show_counts, "右上角隐藏牌表")
 	var tile: int = v.game.hands[Rules.OPP][0]
 	var count: int = v.game.unseen_counts()[tile]
-	v.game._play_tile(Rules.OPP, tile)
+	v.game.engine.current_seat = Rules.OPP
+	v.game.engine.step([{"seat": Rules.OPP, "type": "discard", "tile": tile}])
 	v._handle_tap(v.COUNTS_TOGGLE.get_center())
 	await _frames(2)
 	_check(v._show_counts and v.game.unseen_counts()[tile] == count - 1, "重新展开计入隐藏期间的弃牌")
 	v._handle_tap(v.COUNTS_TOGGLE.get_center())
 	await _frames(2)
 
-	var wh := [0, 0, 0, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 21, 21, 23, 23]
+	var wh := [0, 0, 0, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 23, 23]
 	v.game.hands[0] = wh
-	v.game._end_win(Rules.find_wins(wh, []), 0, true)
+	v.game.engine.current_seat = Rules.ME
+	v.game.engine.phase = SdrGame.Phase.TURN
+	v.game._present(v.game.engine.step([{"seat": Rules.ME, "type": "self"}]))
 	await _frames(3)
 	_check(v.game.result != null and not v.hide_result, "胡牌弹出结算")
 	_check_bill(v, Rules.ME)
@@ -198,7 +201,9 @@ func _check_deal(v) -> void:
 		await _frames(2)
 		v.game.deal_made.disconnect(record)
 		var grip := "扇形" if fan else "平铺"
-		var duration := (SdrGame.OPENING_COUNT - 1) * SdrGame.DEAL_INTERVAL + SdrGame.DEAL_FLIGHT
+		_check(v.game.hands[Rules.OPP].size() == 19 and v.game.hands[Rules.OPP2].size() == 19,
+			grip + "两位闲家各发 19 张")
+		var duration: float = (v.game.rules.config.opening_count(Rules.SEATS) - 1) * SdrGame.DEAL_INTERVAL + SdrGame.DEAL_FLIGHT
 		_check(absf(elapsed - duration) <= 2.0 * v.get_process_delta_time(), grip + "发牌总时长不累积逐张取整误差")
 		_check(received.slice(0, 2) == [1, 0] and inserted.get(0) == (2 if fan else 1)
 			and inserted.get(1) == (1 if fan else 2), grip + "先发大再发上，画面按最终牌位从下往上插")
@@ -206,11 +211,11 @@ func _check_deal(v) -> void:
 		_check(received == planned and planned == v.game.hands[Rules.ME], grip + "预排手牌与实际发牌一致")
 		for card in v._hand_slots:
 			stationary = stationary and positions.get(card.index) == [card.tile, card.rect, card.pose]
-		_check(stationary and positions.size() == 22, grip + "从首次落位到进入首回合，每张牌的位置和角度都不变")
-		_check(inserted.size() == 22 and stable, grip + "逐张插入 22 张等比例长牌，牌头与牌位对齐")
+		_check(stationary and positions.size() == 20, grip + "从首次落位到进入首回合，每张牌的位置和角度都不变")
+		_check(inserted.size() == 20 and stable, grip + "逐张插入 20 张等比例长牌，牌头与牌位对齐")
 		_check(duplicates and matched, grip + "同字牌独立入手，飞行中不重复出现")
-		_check(v.game.my_turn and v.game.wall == 32 and v._incoming.is_empty() and not v._pull_mask.visible
-			and v._hand_slots.size() == 22 and v._deal_backs.is_empty(), grip + "最后一张落稳后进入首回合")
+		_check(v.game.my_turn and v.game.wall == 38 and v._incoming.is_empty() and not v._pull_mask.visible
+			and v._hand_slots.size() == 20 and v._deal_backs.is_empty(), grip + "最后一张落稳后进入首回合")
 		v.game.stop_to_ready()
 		v.screen = "ready"
 		await _frames(2)
@@ -273,22 +278,29 @@ func _check_grip(v) -> void:
 	_check(not v._fan_hand, "默认平铺")
 	v._handle_tap(v.SETTINGS_RECT.get_center())
 	await _frames(2)
+	_check(v.game.ai_level == SdrGame.Strategy.Level.V2, "默认使用 V2 收益策略")
+	v._handle_tap(v.AI_V1.get_center())
+	await _frames(2)
+	_check(v.game.ai_level == SdrGame.Strategy.Level.V1, "设置可切换到 V1 进张策略")
+	v._handle_tap(v.AI_V2.get_center())
+	await _frames(2)
+	_check(v.game.ai_level == SdrGame.Strategy.Level.V2, "设置可切回 V2 收益策略")
 	v._handle_tap(v.FAN_GRIP.get_center())
 	await _frames(2)
-	v._handle_tap(Vector2(640, 415))
+	v._handle_tap(Vector2(640, 473))
 	_check(v._fan_hand and not v._show_settings, "准备页可切换扇形")
 	v._demo_base()
 	v.game.my_turn = true
-	v.game.hands[0] = [0, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 21, 23]
+	v.game.hands[0] = [0, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 23]
 	await _frames(3)
 	var hit_ok := true
 	for slot in v._hand_slots:
 		var point: Vector2 = slot.rect.get_center()
 		if v._hand_slot_at(point).get("index", -1) != slot.index:
 			hit_ok = false
-	_check(hit_ok and v._hand_slots.size() == 22, "扇形 22 张牌逐一命中，包括两侧叠牌")
+	_check(hit_ok and v._hand_slots.size() == 20, "扇形 20 张牌逐一命中，包括两侧叠牌")
 	var bounds_ok := true
-	for n in range(1, 23):
+	for n in range(1, v.game.rules.config.win_tile_count() + 1):
 		for i in n:
 			var layout: Dictionary = v._column_layout(i, n)
 			var area: Rect2 = layout.area.grow_individual(3, 15, 3, 3)
@@ -333,7 +345,7 @@ func _check_grip(v) -> void:
 	await _frames(2)
 	v._handle_tap(v.FLAT_GRIP.get_center())
 	await _frames(2)
-	v._handle_tap(Vector2(640, 473))
+	v._handle_tap(Vector2(640, 531))
 	await _frames(2)
 	_check(not v._fan_hand and not v._show_settings and v._hand_cols == grouped, "局中切回平铺保留手动分组")
 	v.game.stop_to_ready()
@@ -432,7 +444,7 @@ func _check_hand_layers(v) -> void:
 		v._on_pointer_move(dest)
 		v._on_pointer_up(dest)
 		v.game.my_turn = false
-		v.game._play_tile(Rules.ME, 3)
+		v.game._present(v.game.engine.step([{"seat": Rules.ME, "type": "discard", "tile": 3}]))
 		await _frames(2)
 		_check(v._hand_slots[row - 1].face_rect.has_point(covered.get_center()), "松手后合拢前仍显示被遮住的牌身")
 		await create_timer(SdrGame.DISCARD_FLIGHT).timeout
@@ -487,7 +499,7 @@ func _check_duplicates(v) -> void:
 func _check_claims(v) -> void:
 	v._demo_base()
 	v.game.hands[0] = [15, 15, 16, 17]
-	var opts: Array = v.game.claim_options(15, Rules.OPP2)
+	var opts: Array = SdrGame.claim_options(v.game.engine.claim_actions(Rules.ME, 15, Rules.OPP2))
 	v.game.pending_claim = {"from": Rules.OPP2, "tile": 15, "options": opts}
 	_check(v.game.hint_text() == "阿杰打出「八」  可碰、吃", "同时提示碰和吃")
 	await _frames(2)
@@ -499,7 +511,7 @@ func _check_claims(v) -> void:
 	v.game.cancel_confirm()
 	v.game.pending_claim.options = ["hu", "peng", "chi"]
 	_check("可胡、碰、吃" in v.game.hint_text(), "可胡时仍展示其他选项")
-	v.game.pending_claim.options = v.game.claim_options(15, Rules.OPP)
+	v.game.pending_claim.options = SdrGame.claim_options(v.game.engine.claim_actions(Rules.ME, 15, Rules.OPP))
 	v.game.pending_claim.from = Rules.OPP
 	_check(v.game.hint_text() == "未央打出「八」  可碰", "下家打出的牌不提示吃")
 	v.game.stop_to_ready()
@@ -514,7 +526,7 @@ func _check_bill(v, seat: int) -> void:
 		hu += int(col.hu)
 		if col.tiles.size() == 2:
 			pairs += 1
-	_check(cols.size() == 8 and pairs == 2 and hu == v.game.result.hu, "六组两口的明细与结算胡息一致")
+	_check(cols.size() == 7 and pairs == 1 and hu == v.game.result.hu, "六组一对的明细与结算胡息一致")
 
 
 func _check_p1(v) -> void:
@@ -533,16 +545,20 @@ func _check_p1(v) -> void:
 	await _frames(2)
 	_check(not v._show_settings and not v._show_rules and v.screen == "ready", "从玩法说明直接回到准备页")
 	v._demo_base()
-	v.game._end_draw()
+	v.game.engine.phase = SdrGame.Phase.DRAW
+	v.game._present(v.game.engine.step())
 	await _frames(2)
 	_check(v.game.result.fan == 0 and v._hot.size() == 3, "流局展示零分，三个结算入口可用")
 	v._demo_base()
-	var hand := [0, 0, 0, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 21, 21, 23, 23]
+	var hand := [0, 0, 0, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 23, 23]
 	v.game.hands[Rules.OPP] = hand.slice(0, -1)
-	v.game._end_win(Rules.find_wins(hand, []), Rules.OPP, false)
+	v.game.engine.phase = SdrGame.Phase.CLAIM
+	v.game.river.append(hand.back())
+	v.game._present(v.game.engine.step([{"type": "hu", "seat": 1, "tile": hand.back()},
+		{"type": "pass", "seat": 2, "tile": hand.back()}]))
 	await _frames(2)
 	_check_bill(v, Rules.OPP)
-	_check(v.game.result.fan == -12 and v.game.result.threshold == 11, "闲家接胡的负分和起胡线正确")
+	_check(v.game.result.fan == -12 and v.game.result.threshold == 12, "闲家接胡的负分和起胡线正确")
 	var summary: String = v._share_text()
 	_check("我的得分 -12" in summary and "上上上 +6 胡" in summary and "孔乙己 +3 胡" in summary and "化三千 +3 胡" in summary, "分享文本和牌组计分一致")
 	v._demo_base()

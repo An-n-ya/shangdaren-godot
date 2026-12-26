@@ -1,12 +1,12 @@
 class_name Rules
 extends RefCounted
-## 上大人牌型规则：24 字、8 轮、每字 4 张共 96 张。
-## 胡牌 = 6 组（原句或克）+ 2 口；荤牌为前三轮，荤克 +6 胡、荤原句 +3 胡。
+## 牌字和座位固定。每桌从 RuleSet 编译自己的牌型表，供判胡、实时统计和 AI 共用。
+const DEFAULT := preload("res://rulesets/enshi.tres")
+const PatternCatalog := preload("res://scripts/pattern_catalog.gd")
 
 const CHARS := "上大人孔乙己化三千七十士尔小生八九子佳作仁可知礼"
 const ROUND_NAMES := ["上大人", "孔乙己", "化三千", "七十士", "尔小生", "八九子", "佳作仁", "可知礼"]
 const ROUNDS := 8
-const GAMES_PER_ROOM := 6
 const ME := 0
 const OPP := 1
 const OPP2 := 2
@@ -14,6 +14,12 @@ const SEATS := 3
 
 const MELD_PENG := "peng"
 const MELD_SEQ := "seq"
+
+
+var config: RuleSet
+var catalogs: Array[PatternCatalog] = []
+var scoring: Array[int] = []
+var plain: Array[int] = []
 
 
 static func char_of(tile: int) -> String:
@@ -32,129 +38,142 @@ static func round_name(tile: int) -> String:
 	return ROUND_NAMES[round_of(tile)]
 
 
-## 当前手牌的八轮成型进度与胡数。
-static func analyze(hand: Array, melds: Array) -> Dictionary:
-	var counts := []
-	counts.resize(24)
-	counts.fill(0)
-	for t in hand:
-		counts[t] += 1
-	var state := [0, 0, 0, 0, 0, 0, 0, 0]
-	var hu := 0
-	for m in melds:
-		var r: int = int(m.tiles[0]) / 3
-		state[r] = 2
-		if r < 3:
-			hu += 6 if m.type == MELD_PENG else 3
+func _init(source: RuleSet = DEFAULT) -> void:
+	var error := source.validation_error(ROUNDS, SEATS) if source != null else "未指定玩法。"
+	if not error.is_empty():
+		push_error(error + " 使用内置默认玩法。")
+		source = RuleSet.new()
+	config = source.duplicate(true)
 	for r in ROUNDS:
-		if state[r] == 2:
-			continue
-		if counts[r * 3] > 0 and counts[r * 3 + 1] > 0 and counts[r * 3 + 2] > 0:
-			counts[r * 3] -= 1
-			counts[r * 3 + 1] -= 1
-			counts[r * 3 + 2] -= 1
-			state[r] = 2
-			if r < 3:
-				hu += 3
-	for i in 24:
-		while counts[i] >= 3:
-			counts[i] -= 3
-			var r: int = i / 3
-			state[r] = 2
-			if r < 3:
-				hu += 6
-	for i in 24:
-		var r: int = i / 3
-		if counts[i] >= 2 and state[r] == 0:
-			state[r] = 1
-	var done := 0
-	for s in state:
-		if s == 2:
-			done += 1
-	return {"hu": hu, "rounds": state, "done": done}
+		if r in config.scoring_rounds:
+			scoring.append(r)
+		else:
+			plain.append(r)
+		var base := r * 3
+		var atoms := [scored_group(MELD_SEQ, [base, base + 1, base + 2], false)]
+		for t in range(base, base + 3):
+			atoms.append(scored_group(MELD_PENG, [t, t, t], false))
+			atoms.append({"type": "pair", "tiles": [t, t], "hu": 0})
+		catalogs.append(PatternCatalog.new(config, atoms))
 
 
-## 手牌是否构成胡牌牌型；返回最优胡数的一组拆解，否则 null。
-static func find_wins(hand: Array, melds: Array) -> Variant:
-	var counts := []
-	counts.resize(24)
-	counts.fill(0)
-	for t in hand:
-		counts[t] += 1
-	var need: int = 6 - melds.size()
-	if need < 0:
-		return null
-	var best := [null]
-	var cur: Array = []
-	_rec_find(counts, melds, cur, need, best)
-	return best[0]
+func threshold(seat: int) -> int:
+	return config.dealer_min_hu if seat == ME else config.player_min_hu
 
 
-static func _rec_find(counts: Array, melds: Array, cur: Array, need: int, best: Array) -> void:
-	if cur.size() == need:
-		_eval_win(counts, melds, cur, best)
-		return
-	var i := 0
-	while i < 24 and counts[i] == 0:
-		i += 1
-	if i == 24:
-		return
-	if i % 3 == 0 and counts[i + 1] > 0 and counts[i + 2] > 0:
-		counts[i] -= 1
-		counts[i + 1] -= 1
-		counts[i + 2] -= 1
-		cur.append({"type": MELD_SEQ, "tiles": [i, i + 1, i + 2]})
-		_rec_find(counts, melds, cur, need, best)
-		cur.pop_back()
-		counts[i] += 1
-		counts[i + 1] += 1
-		counts[i + 2] += 1
-	if counts[i] >= 3:
-		counts[i] -= 3
-		cur.append({"type": MELD_PENG, "tiles": [i, i, i]})
-		_rec_find(counts, melds, cur, need, best)
-		cur.pop_back()
-		counts[i] += 3
-
-
-## 结算拆牌与牌局引擎共用同一计分规则。
-static func group_hu(group: Dictionary) -> int:
-	if round_of(group.tiles[0]) >= 3:
+## 只有已吃碰的组算明组，接胡补成的克仍按暗克计。结算保留每组分值。
+func group_hu(kind: String, tiles: Array, exposed: bool) -> int:
+	if round_of(tiles[0]) not in config.scoring_rounds:
 		return 0
-	return 6 if group.type == MELD_PENG else 3
+	if kind == MELD_PENG:
+		return config.exposed_triplet_hu if exposed else config.concealed_triplet_hu
+	return config.sequence_hu
 
 
-static func _eval_win(counts: Array, melds: Array, cur: Array, best: Array) -> void:
-	var pairs := 0
-	var total := 0
-	for c in counts:
-		if c % 2 != 0:
-			return
-		pairs += c / 2
-		total += c
-	if total != 4 or pairs != 2:
-		return
-	var groups: Array = []
-	for m in melds:
-		groups.append({"type": m.type, "tiles": m.tiles.duplicate()})
-	for g in cur:
-		groups.append({"type": g.type, "tiles": g.tiles.duplicate()})
+func scored_group(kind: String, tiles: Array, exposed: bool) -> Dictionary:
+	return {"type": kind, "tiles": tiles, "exposed": exposed, "hu": group_hu(kind, tiles, exposed)}
+
+
+## 对局落牌与策略试算使用同一份明组构造逻辑。
+static func meld_from_action(action: Dictionary) -> Dictionary:
+	var tiles: Array = action.pair + [action.tile]
+	tiles.sort()
+	return {"type": MELD_PENG if action.type == "peng" else MELD_SEQ, "tiles": tiles}
+
+
+func meld_hu(melds: Array) -> int:
 	var hu := 0
-	for g in groups:
-		hu += group_hu(g)
-	if best[0] == null or hu > best[0].hu:
-		var prs: Array = []
-		for i in 24:
-			for k in counts[i] / 2:
-				prs.append([i, i])
-		best[0] = {"groups": groups, "pairs": prs, "hu": hu}
+	for m in melds:
+		hu += group_hu(m.type, m.tiles, true)
+	return hu
+
+
+static func round_counts(hand: Array) -> Array[Vector3i]:
+	var counts: Array[Vector3i] = []
+	counts.resize(ROUNDS)
+	for tile: int in hand:
+		counts[round_of(tile)][tile % 3] += 1
+	return counts
+
+
+## 明组先占用组数；余下各轮必须精确用完所有牌，枚举拆法并选胡息最高者。
+func find_wins(hand: Array, melds: Array, min_hu: int) -> Variant:
+	if melds.size() > config.win_groups or hand.size() + 3 * melds.size() != config.win_tile_count():
+		return null
+	return _solve(round_counts(hand), melds, min_hu)
+
+
+func _solve(counts: Array[Vector3i], melds: Array, min_hu: int) -> Variant:
+	var choices := []
+	for r in ROUNDS:
+		if counts[r] == Vector3i.ZERO:
+			continue
+		var options: Array = catalogs[r].exact.get(counts[r], [])
+		if options.is_empty():
+			return null
+		choices.append(options)
+	var groups := []
+	var fixed_hu := 0
+	var used := counts.duplicate()
+	for m in melds:
+		for t: int in m.tiles:
+			used[round_of(t)][t % 3] += 1
+			if used[round_of(t)][t % 3] > config.copies_per_tile:
+				return null
+		var group := scored_group(m.type, m.tiles, true)
+		groups.append(group)
+		fixed_hu += group.hu
+	var best := {}
+	_search(choices, 0, groups, [], fixed_hu, best)
+	if best.is_empty() or best.hu < min_hu:
+		return null
+	# 拆解交给 UI 前解除对预计算表和手牌明组的引用。
+	return best.duplicate(true)
+
+
+func _search(choices: Array, index: int, groups: Array, pairs: Array, hu: int, best: Dictionary) -> void:
+	if index == choices.size():
+		if groups.size() == config.win_groups and pairs.size() == config.win_pairs and hu > best.get("hu", -1):
+			best.assign({"groups": groups, "pairs": pairs, "hu": hu})
+		return
+	for p in choices[index]:
+		if groups.size() + p.groups.size() > config.win_groups or pairs.size() + p.pairs.size() > config.win_pairs:
+			continue
+		_search(choices, index + 1, groups + p.groups, pairs + p.pairs, hu + p.hu, best)
+
+
+## 成型时按完整拆解显示。未成型时每轮取现有牌能组成的最高胡息，不受起胡线影响。
+func analyze(hand: Array, melds: Array) -> Dictionary:
+	var counts := round_counts(hand)
+	var state := []
+	state.resize(ROUNDS)
+	state.fill(0)
+	if hand.size() + 3 * melds.size() == config.win_tile_count():
+		var full = _solve(counts, melds, 0)
+		if full != null:
+			for pair in full.pairs:
+				state[round_of(pair[0])] = 1
+			for g in full.groups:
+				state[round_of(g.tiles[0])] = 2
+			return {"hu": full.hu, "rounds": state, "done": state.count(2)}
+	var hu := meld_hu(melds)
+	for m in melds:
+		state[round_of(m.tiles[0])] = 2
+	for r in ROUNDS:
+		var p := catalogs[r].best_partial(counts[r])
+		hu += p.hu
+		if not p.groups.is_empty():
+			state[r] = 2
+		elif state[r] == 0 and not p.pairs.is_empty():
+			state[r] = 1
+	return {"hu": hu, "rounds": state, "done": state.count(2)}
 
 
 ## 手牌竖排列分组：同轮小搭子合并（最多 4 张一列），成句/刻子各自成列，列内按字序降序（上→下）。
 ## 返回 Array[Array[int]]，每列从上到下；空手返回 []。
 static func build_hand_columns(hand: Array) -> Array:
 	var counts := []
-	counts.resize(24)
+	counts.resize(CHARS.length())
 	counts.fill(0)
 	for t in hand:
 		counts[t] += 1
