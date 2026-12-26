@@ -170,7 +170,25 @@ func _check_deal(v) -> void:
 					stationary = stationary and positions[card.index] == location
 				else:
 					positions[card.index] = location
-			if not v._pull_mask.visible or not v._incoming.has("target"):
+			if not v._incoming.has("target"):
+				continue
+			if not fan:
+				var incoming: Dictionary = v._incoming.target
+				var current: MeshInstance3D = v._desk._pool[v._desk._used - 1]
+				var depth: float = -(v._desk.eye.transform.affine_inverse() * current.position).z
+				var expected: Transform3D = v._desk.in_hand(incoming.rect, incoming.row)
+				if not is_equal_approx(depth, -(v._desk.eye.transform.affine_inverse() * expected.origin).z):
+					continue
+				var tip3d: Vector3 = current.transform * Vector3(0,0,-.59)
+				var end3d: Vector3 = expected * Vector3(0,0,-.59)
+				var delta: Vector3 = v._desk.eye.basis.inverse() * (tip3d - end3d)
+				stable = stable and absf(delta.x) < .001 and delta.y >= -.001 and current.basis.is_equal_approx(expected.basis)
+				duplicates = duplicates or planned.count(incoming.tile) > 1
+				matched = matched and current.get_surface_override_material(0).get_shader_parameter("tile") == incoming.tile \
+					and incoming.tile == planned[incoming.index] and not incoming.has("face_rect")
+				inserted[incoming.index] = v._hand_slots.size()
+				continue
+			if not v._pull_mask.visible:
 				continue
 			var slot: Dictionary = v._incoming.target
 			var target: Rect2 = slot.pull_rect
@@ -376,6 +394,14 @@ func _check_grip(v) -> void:
 	await _frames(2)
 
 
+func _check_pull(v, slot: Dictionary, pose: Dictionary) -> bool:
+	if v._fan_hand:
+		return v._pull_mask.visible and v._pull_face.pose == pose
+	var moving: MeshInstance3D = v._desk._pool[v._desk._used-1]
+	return moving.visible and moving.transform.is_equal_approx(v._desk.hand_pose(pose.center, pose.angle, slot.row)) \
+		and moving.get_surface_override_material(0).get_shader_parameter("tile") == slot.tile
+
+
 func _check_drag_cards(v) -> void:
 	var draws := [0]
 	var count_draw := func(): draws[0] += 1
@@ -398,7 +424,7 @@ func _check_drag_cards(v) -> void:
 			and not full.has("edge"), "整张牌尺寸不变，离开手牌后解除遮挡")
 		draws[0] = 0
 		await _frames(12)
-		_check(draws[0] > 0 and v._pull_mask.visible and v._pull_face.pose == start and v._drag_pose(v._drag, near) == start,
+		_check((not fan or draws[0] > 0) and _check_pull(v, slot, start) and v._drag_pose(v._drag, near) == start,
 			"停手时牌尾保持遮挡，不自动伸出")
 		if not fan:
 			var initial: Dictionary = v._drag_pose(v._drag, src)
@@ -414,7 +440,7 @@ func _check_drag_cards(v) -> void:
 		_check(not v._pull_mask.visible, "抽出后不残留遮挡层")
 		v._on_pointer_move(near)
 		await _frames(2)
-		_check(v._pull_mask.visible and v._pull_face.pose == start, "拖回原处时牌尾重新插回牌叠")
+		_check(_check_pull(v, slot, start), "拖回原处时牌尾重新插回牌叠")
 		for corner in [Vector2.ZERO, Vector2(1280, 720)]:
 			var edge: Dictionary = v._drag_pose(v._drag, corner)
 			var bounds: Rect2 = Transform2D(edge.angle, edge.center) * Rect2(-edge.size * 0.5, edge.size)
@@ -555,7 +581,7 @@ func _check_draws(v) -> void:
 		_check(not v._can_drag_hand(), grip + "摸牌飞行时不能点选或拖出手牌")
 		v._focus_t = v._time - SdrGame.DRAW_FLIGHT * 0.72
 		await _frames(2)
-		_check(v._pull_mask.visible and v._pull_face.tile == 1 and v._pull_face.pose.has("edge"),
+		_check(_check_pull(v, slots[1], v._deal_pose(target, angle, v._fx_progress())),
 			grip + "插入途中牌尾有正确遮挡")
 		await create_timer(SdrGame.DRAW_FLIGHT).timeout
 		await _frames(2)
@@ -679,11 +705,12 @@ func _check_claims(v) -> void:
 		await _frames(2)
 		v.game.choose_claim("invalid")
 		_check(choices.is_empty() and v.game.pending_claim != null, "非法响应不会结束等待")
-		v._handle_tap(Vector2(988, 282))
+		var pass_center: Vector2 = v._action_hits["pass"].get_center()
+		v._handle_tap(pass_center)
 		_check(choices == ["pass"] and v.game.pending_claim == null and not v.game._claim_ticking
 			and v.game.claim_remaining == 0.0, "%s：一次点击过牌立即结束响应" % str(options))
 		await _frames(2)
-		v._handle_tap(Vector2(988, 282))
+		v._handle_tap(pass_center)
 		_check(choices == ["pass"], "过牌按钮消失，不重复响应")
 	v.game.claim_made.disconnect(record)
 	v.game.stop_to_ready()
@@ -749,7 +776,7 @@ func _check_p1(v) -> void:
 	await _frames(2)
 	v._handle_tap(v._hand_slots[0].rect.get_center())
 	_check(v.game.selected_index == -1, "等待自摸选择时不能误出手牌")
-	v._handle_tap(Vector2(988, 282))
+	v._handle_tap(v._action_hits["pass"].get_center())
 	_check(not v.game.can_self_hu, "自摸的过牌位置与吃碰一致")
 	v.game.stop_to_ready()
 	v.screen = "ready"
