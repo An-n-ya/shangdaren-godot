@@ -1,7 +1,6 @@
 class_name SdrGame
 extends Node
 ## 牌桌控制器。收集玩家和 AI 的选择，把同步引擎返回的事件交给视图，并安排演出时间。
-## 有吃碰不选而过牌时二次确认，防误操作。
 
 signal changed
 signal turn_choice(choice: Dictionary)
@@ -52,7 +51,6 @@ var game_no := 1
 var focus: Variant = null  # {kind, seat, tile, seq}
 var pending_claim: Variant = null  # {tile, from, options}
 var selected_index := -1
-var confirm: Variant = null
 var result: Variant = null
 var result_seq := 0
 var claim_seq := 0
@@ -82,14 +80,12 @@ func _process(delta: float) -> void:
 		turn_remaining = max(0.0, turn_remaining - delta)
 		changed.emit()
 		if turn_remaining <= 0.0 and my_turn:
-			confirm = null
 			_turn_ticking = false
 			turn_choice.emit({"type": "timeout"})
 	if _claim_ticking:
 		claim_remaining = max(0.0, claim_remaining - delta)
 		changed.emit()
 		if claim_remaining <= 0.0:
-			confirm = null
 			_claim_ticking = false
 			claim_made.emit("timeout")
 
@@ -109,7 +105,6 @@ func start(deck: Array = []) -> void:
 	focus = null
 	pending_claim = null
 	selected_index = -1
-	confirm = null
 	result = null
 	drawn_tile = -1
 	turn_remaining = 0.0
@@ -164,7 +159,6 @@ func stop_to_ready() -> void:
 	can_self_hu = false
 	dealing = false
 	pending_claim = null
-	confirm = null
 	result = null
 	selected_index = -1
 	changed.emit()
@@ -183,7 +177,7 @@ func _ai_action(seat: int) -> Dictionary:
 
 
 func tap_card(index: int) -> void:
-	if not my_turn or can_self_hu or result != null or confirm != null:
+	if not my_turn or can_self_hu or result != null:
 		return
 	if index < 0 or index >= hands[ME].size():
 		return
@@ -195,7 +189,7 @@ func tap_card(index: int) -> void:
 
 
 func request_discard(index: int) -> void:
-	if not my_turn or can_self_hu or result != null or confirm != null:
+	if not my_turn or can_self_hu or result != null:
 		return
 	if index < 0 or index >= hands[ME].size():
 		return
@@ -234,48 +228,8 @@ static func claim_options(actions: Array) -> Array:
 func choose_claim(choice: String) -> void:
 	if pending_claim == null or (choice != "pass" and choice not in pending_claim.options):
 		return
-	if choice == "pass":
-		var must_peng: bool = "peng" in pending_claim.options
-		var must_chi: bool = "chi" in pending_claim.options
-		if must_peng or must_chi:
-			var t := Rules.char_of(pending_claim.tile)
-			var reason := ""
-			if must_peng and must_chi:
-				reason = "「%s」可以碰，也可以吃成「%s」" % [t, Rules.round_name(pending_claim.tile)]
-			elif must_peng:
-				reason = "你有对子「%s」「%s」可碰，有对不碰" % [t, t]
-			else:
-				reason = "你有「%s」可吃成原句，有口不抵" % t
-			confirm = {
-				"title": "确认过牌？",
-				"body": "%s，确定要过牌吗？" % reason,
-				"confirm_label": "仍要过",
-				"cancel_label": "重新选择",
-				"action": _do_confirm_pass,
-			}
-			changed.emit()
-			return
 	_claim_ticking = false
 	claim_made.emit(choice)
-
-
-func _do_confirm_pass() -> void:
-	confirm = null
-	_claim_ticking = false
-	claim_made.emit("pass")
-
-
-func resolve_confirm() -> void:
-	var c = confirm
-	confirm = null
-	changed.emit()
-	if c != null and c.has("action"):
-		c.action.call()
-
-
-func cancel_confirm() -> void:
-	confirm = null
-	changed.emit()
 
 
 func hint_text() -> String:

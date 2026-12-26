@@ -1,11 +1,6 @@
 extends SceneTree
 
 var fails := 0
-var confirm_hit := false
-
-
-func _mark() -> void:
-	confirm_hit = true
 
 
 func _check(cond: bool, msg: String) -> void:
@@ -68,7 +63,7 @@ func _initialize() -> void:
 	var visible_before: int = v._hand_slots.size()
 	v._handle_tap(hand_rect.get_center())
 	await _frames(2)
-	_check(v.game.hands[0].size() == before - 1 and v.game.confirm == null, "再点一次直接打出手牌")
+	_check(v.game.hands[0].size() == before - 1, "再点一次直接打出手牌")
 	_check(v._fx != null and v._fx.kind == "discard" and v._fx.from == selected and v._fx.before.size() == visible_before - 1,
 		"长牌从选中的牌位抽出，其余手牌保留合拢前的位置")
 
@@ -126,23 +121,6 @@ func _initialize() -> void:
 	await _frames(3)
 	_check(v.game.result == null and v.game.running and v.game.game_no == 2, "下一局开始第 2 局")
 	_check(not v._show_counts and v.game.river.is_empty(), "下一局清空弃牌并保留隐藏选择")
-
-	v.game.confirm = {
-		"title": "测试", "body": "测试", "confirm_label": "确定", "cancel_label": "取消",
-		"action": Callable(self, "_mark"),
-	}
-	await _frames(2)
-	v._handle_tap(Vector2(517, 448))
-	await _frames(2)
-	_check(v.game.confirm == null, "确认弹窗取消")
-	v.game.confirm = {
-		"title": "测试", "body": "测试", "confirm_label": "确定", "cancel_label": "取消",
-		"action": Callable(self, "_mark"),
-	}
-	await _frames(2)
-	v._handle_tap(Vector2(763, 448))
-	await _frames(2)
-	_check(v.game.confirm == null and confirm_hit, "确认弹窗确定触发回调")
 
 	print("== UI 交互测试：", "全部通过" if fails == 0 else "失败 %d 项" % fails, " ==")
 	quit(0 if fails == 0 else 1)
@@ -365,7 +343,7 @@ func _check_grip(v) -> void:
 	await _frames(2)
 	v._on_pointer_up(Vector2(640, 220))
 	await _frames(2)
-	_check(v.game.confirm == null and v.game.river.back() == 0
+	_check(v.game.river.back() == 0
 		and v._hand_cols[0] == [1, 2], "扇形划出虚线直接拆句出牌")
 	var grouped: Array = v._hand_cols.duplicate(true)
 	v._handle_tap(v.SETTINGS_RECT.get_center())
@@ -595,7 +573,7 @@ func _check_duplicates(v) -> void:
 	await _frames(2)
 	v._on_pointer_up(dst)
 	await _frames(2)
-	_check(v.game.confirm == null and v.game.river.back() == 0
+	_check(v.game.river.back() == 0
 		and v._hand_cols == [[0], [0, 1, 2]] and v._fx.release != null, "拖动重复牌拆克时直接从松手位置出牌")
 	v._demo_base()
 	v.game.hands[0] = [3, 3, 3, 6]
@@ -606,7 +584,7 @@ func _check_duplicates(v) -> void:
 	await _frames(2)
 	v._handle_tap(point)
 	await _frames(2)
-	_check(v.game.confirm == null and v.game.river.back() == 3
+	_check(v.game.river.back() == 3
 		and v.game.hands[0] == [3, 3, 6], "点选暗克再点一次直接出牌")
 
 
@@ -616,21 +594,34 @@ func _check_claims(v) -> void:
 	var opts: Array = SdrGame.claim_options(v.game.engine.claim_actions(Rules.ME, 15, Rules.OPP2))
 	v.game.pending_claim = {"from": Rules.OPP2, "tile": 15, "options": opts}
 	_check(v.game.hint_text() == "阿杰打出「八」  可碰、吃", "同时提示碰和吃")
-	await _frames(2)
-	v._handle_tap(Vector2(988, 282))
-	_check("碰" in v.game.confirm.body and "八九子" in v.game.confirm.body, "过牌确认列出碰和能吃成的原句")
-	await _frames(2)
-	v._handle_tap(Vector2(988, 282))
-	_check(v.game.confirm != null and v._hot.size() == 2, "过牌确认弹窗阻止点击穿透")
-	v.game.cancel_confirm()
 	v.game.pending_claim.options = ["hu", "peng", "chi"]
 	_check("可胡、碰、吃" in v.game.hint_text(), "可胡时仍展示其他选项")
 	v.game.pending_claim.options = SdrGame.claim_options(v.game.engine.claim_actions(Rules.ME, 15, Rules.OPP))
 	v.game.pending_claim.from = Rules.OPP
 	_check(v.game.hint_text() == "未央打出「八」  可碰", "下家打出的牌不提示吃")
+	v.game.pending_claim = null
+
+	# 使用真正的响应流程，确保一次点击就结束等待、停止计时并撤下按钮。
+	var choices: Array[String] = []
+	var record := func(choice: String): choices.append(choice)
+	v.game.claim_made.connect(record)
+	for options in [["peng"], ["chi"], ["hu"], ["peng", "chi"], ["hu", "peng", "chi"]]:
+		choices.clear()
+		v.game._await_claim(15, Rules.OPP2, options)
+		await _frames(2)
+		v.game.choose_claim("invalid")
+		_check(choices.is_empty() and v.game.pending_claim != null, "非法响应不会结束等待")
+		v._handle_tap(Vector2(988, 282))
+		_check(choices == ["pass"] and v.game.pending_claim == null and not v.game._claim_ticking
+			and v.game.claim_remaining == 0.0, "%s：一次点击过牌立即结束响应" % str(options))
+		await _frames(2)
+		v._handle_tap(Vector2(988, 282))
+		_check(choices == ["pass"], "过牌按钮消失，不重复响应")
+	v.game.claim_made.disconnect(record)
 	v.game.stop_to_ready()
 	v.screen = "ready"
 	await _frames(2)
+
 
 func _check_bill(v, seat: int) -> void:
 	var cols: Array = v._result_columns(seat)

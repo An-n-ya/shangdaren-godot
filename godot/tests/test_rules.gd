@@ -170,8 +170,6 @@ func _check_river() -> void:
 				before = game.unseen_counts()
 				_check(before[0] == 2 and before[15] == (3 if action == "chi" else 1), "已扣两家同字牌和待响应的八")
 				game.choose_claim(action)
-				if game.confirm != null:
-					game.resolve_confirm()
 		var expected := [0, 0, 15] if action == "pass" else [0, 0, 5]
 		_check(saw_claim and game.result != null and game.river == expected, "%s 后仅按顺序保留无人收取的牌" % action)
 		_check(game.unseen_counts() == before, "%s 后本家已见的牌不重复扣除" % action)
@@ -207,9 +205,6 @@ func _auto_play(games: int) -> void:
 				game.next_game()
 				saw_result = false
 			continue
-		if game.confirm != null:
-			game.resolve_confirm()
-			continue
 		if game.pending_claim != null:
 			var opts: Array = game.pending_claim.options
 			if "hu" in opts:
@@ -226,8 +221,6 @@ func _auto_play(games: int) -> void:
 			continue
 		if game.my_turn and game.hands[Rules.ME].size() > 0:
 			game.request_discard(0)
-			if game.confirm != null:
-				game.resolve_confirm()
 			continue
 	for r in results:
 		print("  对局结束：", "流局" if r.draw else "%s %s 胡息 %s 总分 %s" % [r.winner_name, "自摸" if r.self_draw else "接胡", r.hu, r.fan])

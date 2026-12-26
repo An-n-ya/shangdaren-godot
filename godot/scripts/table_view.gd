@@ -192,11 +192,11 @@ func _deal_progress() -> float:
 
 func _process(delta: float) -> void:
 	_time += delta
-	if _release != null and not _release.committed and game.confirm == null:
+	if _release != null and not _release.committed:
 		_release = null
 	if screen == "opening" and _time - _opening_t >= OPENING_DURATION:
 		_begin_game()
-	if screen != "table" or game == null or game.result != null or game.confirm != null or (game != null and not game.my_turn):
+	if screen != "table" or game == null or game.result != null or (game != null and not game.my_turn):
 		if _drag != null or _press != null:
 			_drag = null
 			_press = null
@@ -228,7 +228,7 @@ func _gui_input(event: InputEvent) -> void:
 
 func _can_drag_hand() -> bool:
 	return (screen == "table" and game != null and game.my_turn and game.result == null
-		and not hide_result and game.confirm == null and game.pending_claim == null
+		and not hide_result and game.pending_claim == null
 		and not game.can_self_hu and not _deal_active and not game.dealing
 		and not _draw_in_flight()
 		and not _show_settings and not _show_rules)
@@ -345,7 +345,7 @@ func _draw_moving_card(pose: Dictionary, tile: int, selected: bool = false) -> v
 		draw_long_card(pose.center, pose.size, pose.angle, tile, pose.lift, selected,
 			false, pose.get("fan", false), pose.get("band", 0.0))
 		return
-	if _show_rules or _show_settings or game.confirm != null:
+	if _show_rules or _show_settings:
 		return
 	var normal: Vector2 = pose.normal
 	var edge: Vector2 = pose.edge
@@ -499,8 +499,6 @@ func _draw() -> void:
 		_draw_actions()
 	if in_game and _deal_active and game.result == null:
 		_draw_deal_cards()
-	if game.confirm != null:
-		_draw_confirm()
 	if _show_settings:
 		_draw_settings()
 	if _show_rules:
@@ -1006,24 +1004,6 @@ func _draw_ready(t: float) -> void:
 		_show_rules = true)
 
 
-func _draw_confirm() -> void:
-	_hot.clear()
-	var c = game.confirm
-	draw_rect(Rect2(0, 0, 1280, 720), Color(0, 0, 0, 0.48))
-	rrect(Rect2(370, 210, 540, 286), Color("102a26"), 16, C_GOLD_DEEP, 2)
-	rrect(Rect2(370, 210, 540, 54), Color("1c4039"), 16)
-	txt_c(c.title, 640, 245, 21, C_CREAM)
-	draw_multiline_string(UI, Vector2(406, 300), c.body, HORIZONTAL_ALIGNMENT_LEFT, 468, 15, -1, Color(0.93, 0.9, 0.83))
-	var b1 := Rect2(408, 424, 218, 48)
-	rrect(b1, Color(1, 1, 1, 0.08), 24, Color(1, 1, 1, 0.35), 1)
-	txt_c(c.cancel_label, 517, 454, 16, C_CREAM)
-	_add_hot(b1, func(): game.cancel_confirm())
-	var b2 := Rect2(654, 424, 218, 48)
-	rrect(b2, Color("ffd447"), 24)
-	txt_c(c.confirm_label, 763, 454, 17, Color("2a1c08"))
-	_add_hot(b2, func(): game.resolve_confirm())
-
-
 func _row_toggle(label: String, y: float, on: bool, fn: Callable) -> void:
 	txt(label, 468, y + 5, 16, C_CREAM)
 	var sw := Rect2(770, y - 15, 54, 28)
@@ -1102,10 +1082,10 @@ func _rules_text() -> String:
 		"精牌：%s 每张明 %s 胡、暗 %s 胡，与句克分相加。" % ["、".join(cfg.jing_rounds.map(func(r): return Rules.ROUND_NAMES[r])), _hu_text(cfg.exposed_jing_hu), _hu_text(cfg.concealed_jing_hu)] if not cfg.jing_rounds.is_empty() else "仅标记的荤轮计句克分；对子不计胡。",
 		"起胡：庄家至少 %d 胡，闲家至少 %d 胡。胡息即结算总分。" % [game.threshold(Rules.ME), game.threshold(Rules.OPP)],
 		"吃碰：%s，%s。胡优先于碰，碰优先于吃。吃碰后出一张，当轮不可胡。" % [chi if cfg.allow_chi else "不可吃", peng],
-		"防误：有吃碰不选而过牌时，会弹窗二次确认。",
+		"过牌：点击「过」直接放弃本次吃、碰或胡的机会。",
 		"出牌：按住手牌拖过虚线松手，或点选后再次点击。新摸的牌左上角有红点。",
 		"理牌：在虚线下方把牌拖到可凑成原句的列，每列最多 4 张。",
-		"计时：出牌 %d 秒，吃碰胡确认 %d 秒，超时自动处理。" % [SdrGame.TURN_TIME, SdrGame.CLAIM_TIME],
+		"计时：出牌 %d 秒，吃碰胡选择 %d 秒，超时自动处理。" % [SdrGame.TURN_TIME, SdrGame.CLAIM_TIME],
 	])
 	return "· " + "\n· ".join(lines)
 
@@ -1668,19 +1648,6 @@ func _run_demo(demo: String, shot: String) -> void:
 		_show_rules = true
 	elif demo == "settings":
 		_show_settings = true
-	elif demo == "confirm":
-		screen = "table"
-		game.start()
-		while game.dealing:
-			await get_tree().process_frame
-		await get_tree().create_timer(0.3).timeout
-		game.confirm = {
-			"title": "确认过牌？",
-			"body": "你有「大」可吃成原句，有口不抵，确定要过牌吗？",
-			"confirm_label": "仍要过",
-			"cancel_label": "重新选择",
-			"action": Callable(),
-		}
 	if shot != "":
 		await get_tree().create_timer(0.10 if demo in ["draw", "deal", "discard", "peng"] else 0.45).timeout
 		await get_tree().process_frame

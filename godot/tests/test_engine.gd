@@ -142,9 +142,7 @@ func _check_controller(replay: Dictionary) -> void:
 	for i in 1500:
 		if game.result != null:
 			break
-		if game.confirm != null:
-			game.resolve_confirm()
-		elif game.pending_claim != null:
+		if game.pending_claim != null:
 			var action := game._ai_action(0)
 			game.choose_claim(action.type if action.type in game.pending_claim.options else "pass")
 		elif game.can_self_hu:
