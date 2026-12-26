@@ -3,7 +3,6 @@ extends Control
 ## 清江茶馆背景、青绒牌桌、竖排牌面和通用控件。
 
 var _night := preload("res://scripts/river_night.gd").new()
-const FELT := preload("res://assets/table/walnut_felt.webp")
 const LETTERING := preload("res://assets/cards/lettering.svg")
 const REVERSE := preload("res://assets/cards/reverse.svg")
 const COIN := preload("res://assets/cards/coin.svg")
@@ -208,14 +207,6 @@ func draw_lacquer_button(rect: Rect2, label: String, size: int, opacity := 1.0) 
 		rrect(Rect2(-4, -4, 8, 8), Color.TRANSPARENT, 1, C_GOLD * tint, 1)
 	draw_set_transform(Vector2.ZERO)
 	txt_c(label, rect.get_center().x, rect.get_center().y + size * 0.34, size, Color("fff1ca") * tint, BRUSH)
-
-
-## 远景的光效在桌沿下方截断，牌面和提示保持原色。
-func draw_scene(opening: float, time: float) -> void:
-	_night.draw(self, opening, time)
-	vgrad(Rect2(0, 0, 1280, 100), Color("04152138"), Color("04152100"))
-	vgrad(Rect2(0, 110 + 100 * opening, 1280, 200), Color("04152100"), Color("0618209c"))
-	draw_texture_rect(FELT, Rect2(0, 144 + opening * 140, 1280, 576 - opening * 140), false, Color("c0d6e2"))
 
 
 func draw_tray(wall: int, game_no: int, total: int) -> void:

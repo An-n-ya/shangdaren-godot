@@ -8,7 +8,13 @@ const ATLAS := preload("res://assets/desk/faces.webp")
 const BACK := preload("res://assets/desk/reverse.webp")
 const MAPS := {"Baize": preload("res://assets/desk/baize.webp"),
 	"Walnut": preload("res://assets/desk/walnut.webp")}
-const NIGHT := preload("res://assets/table/qingjiang_night.png")
+const TITLE := preload("res://assets/desk/title.gdshader")
+const PAPER := preload("res://assets/table/ledger.webp")
+const STOCK := preload("res://assets/desk/stock.gdshader")
+const STOCK_LAYER := 0.008
+const LAND_AT := 0.93
+const DECK_ANGLE := -1.50
+const DECK_POS := Vector3(-1.99, 0.004, -2.25)
 const FOCAL := 1215.0
 const WIDTH := 0.29
 const LENGTH := 1.18
@@ -19,7 +25,11 @@ const HEAD := Vector2(0,60.0 * LENGTH / WIDTH * 0.5)
 const ANGLES := [0.0, -2.03, 2.03]
 
 var eye := Camera3D.new()
+var scenery := SubViewport.new()
 var _mesh: Mesh
+var _titles: Array[MeshInstance3D] = []
+var _stock := MeshInstance3D.new()
+var _top := MeshInstance3D.new()
 var _shade := PlaneMesh.new()
 var _pool: Array[MeshInstance3D] = []
 var _used := 0
@@ -35,23 +45,29 @@ func _ready() -> void:
 	eye.fov = rad_to_deg(2 * atan(360.0 / FOCAL))
 	eye.near = 1
 	eye.far = 24
-	eye.rotation_degrees.x = -55
-	eye.position = eye.basis.z * 9.6
+	frame_table(0.0)
 	var env := Environment.new()
 	env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
 	env.ambient_light_color = Color("e5ecff")
 	env.ambient_light_energy = 0.53
 	eye.environment = env
 	add_child(eye)
+	# 将灯影和江面绘在远处的背景板上，桌沿和长牌由深度测试自然遮挡。
+	scenery.size = Vector2i(1280, 512)
+	# 首帧就绘制夜景，避免等背景板进入可见列表后才更新纹理。
+	scenery.render_target_update_mode = SubViewport.UPDATE_ALWAYS
+	scenery.disable_3d = true
+	add_child(scenery)
 	var sky := MeshInstance3D.new()
 	var quad := QuadMesh.new()
-	quad.size = Vector2(1280,1280.0 / 3) * (15.0 / FOCAL)
+	var scale_at_sky := 15.0 / FOCAL
+	quad.size = Vector2(scenery.size) * scale_at_sky
 	var paint := StandardMaterial3D.new()
 	paint.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	paint.albedo_texture = NIGHT
+	paint.albedo_texture = scenery.get_texture()
 	quad.material = paint
 	sky.mesh = quad
-	sky.position = Vector3(0,230 * 15.0 / FOCAL,-15)
+	sky.position = Vector3(0, (CENTER.y - scenery.size.y * 0.5) * scale_at_sky, -15)
 	sky.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	eye.add_child(sky)
 	var key := DirectionalLight3D.new()
@@ -85,10 +101,87 @@ func _ready() -> void:
 	var reverse := StandardMaterial3D.new()
 	reverse.albedo_texture = BACK
 	_mesh.surface_set_material(2, reverse)
+	# 用一块连续的纸边代替几十张亚像素厚的牌，避免移动时出现摩尔纹。
+	var block := BoxMesh.new()
+	block.size = Vector3(WIDTH - 0.012, 1.0, LENGTH - 0.012)
+	var stock_mat := ShaderMaterial.new()
+	stock_mat.shader = STOCK
+	block.material = stock_mat
+	_stock.mesh = block
+	_stock.rotation.y = DECK_ANGLE
+	add_child(_stock)
+	_top.mesh = _mesh
+	add_child(_top)
+	for i in 3:
+		var title := MeshInstance3D.new()
+		title.mesh = _mesh
+		var face := ShaderMaterial.new()
+		face.shader = TITLE
+		face.set_shader_parameter("atlas", ATLAS)
+		face.set_shader_parameter("paper", PAPER)
+		face.set_shader_parameter("tile", i)
+		title.set_surface_override_material(0, face)
+		title.hide()
+		add_child(title)
+		_titles.append(title)
 	_shade.size = Vector2(.398,1.288)
 	var shadow := ShaderMaterial.new()
 	shadow.shader = CONTACT
 	_shade.material = shadow
+
+
+## 机位从江面俯向牌桌。末帧就是手牌反投影所用的相机。
+func frame_table(t: float) -> float:
+	var enter := smoothstep(0.08, 0.91, t)
+	eye.rotation_degrees.x = lerpf(-29, -55, enter)
+	eye.position = eye.basis.z * 9.6 + Vector3.UP * (1.42 * (1.0 - enter))
+	return enter
+
+
+## 第 n 张牌的中心。从底往上数，顶牌、题字牌落点和发牌起点共用此变换。
+func deck_pose(n: int) -> Transform3D:
+	var back := Basis(Vector3.UP, DECK_ANGLE) * Basis(Vector3.FORWARD, PI)
+	return Transform3D(back, DECK_POS + Vector3.UP * ((n - 1) * STOCK_LAYER))
+
+
+func show_deck(count: int, opening: bool, t: float) -> void:
+	var remaining := count - 3 if opening else count
+	_top.visible = remaining > 0
+	_stock.visible = remaining > 1
+	if remaining > 0:
+		_top.transform = deck_pose(remaining)
+	if remaining > 1:
+		var height := (remaining - 1) * STOCK_LAYER
+		_stock.scale.y = height
+		_stock.position = Vector3(DECK_POS.x, height * 0.5, DECK_POS.z)
+	for i in 3:
+		var title := _titles[i]
+		title.visible = opening
+		if opening:
+			title.transform = title_pose(i, t, count)
+			title.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON if t > 0.7 else GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+
+
+## 先绕牌尾收拢，再将三张牌当作一叠翻扣。翻面后最靠近镜头的“大”在最下层。
+func title_pose(i: int, t: float, count: int) -> Transform3D:
+	var side := i - 1
+	var delay := 0.045 if side > 0 else 0.0
+	var open := sin(PI * smoothstep(0.0, 0.24, t))
+	var close := smoothstep(0.075 + delay, 0.365 + delay, t)
+	var angle := side * (0.36 + open * 0.034) * (1.0 - close)
+	var spread := Basis(Vector3.UP, -angle)
+	var grip := Vector3.BACK * 0.87
+	var layer: int = [0, 2, 1][i]
+	var offset := grip - spread * grip + Vector3.UP * (layer * STOCK_LAYER)
+	var travel := smoothstep(0.38, LAND_AT, t)
+	var flip := smoothstep(0.405, 0.865, t)
+	var target := deck_pose(count)
+	var depth := lerpf(3.75, 3.56, smoothstep(0.0, 0.36, t))
+	var start := facing_pose(Vector2(640, 224 - 5 * open), 0, depth)
+	var center := start.origin.lerp(target.origin, travel)
+	center += eye.basis * Vector3(0.52, -0.26, 0.18) * sin(PI * travel)
+	var pose := Transform3D(start.basis.slerp(target.basis, flip), center)
+	return pose * Transform3D(spread, offset)
 
 
 func begin_frame(marks: bool) -> void:
@@ -131,10 +224,15 @@ func card(tile: int, pose: Transform3D, accent := 0, drawn := false, resting := 
 
 func hand_pose(center: Vector2, angle := 0.0, row := 0) -> Transform3D:
 	var depth := HAND_DEPTH - row * .012
-	var pos := (center - CENTER) * (depth / FOCAL)
+	var pose := facing_pose(center, angle, depth)
 	# 前排更靠近镜头，按牌头而非牌心对齐，避免层数改变时字印上跳。
 	if row < 5:
-		pos += HEAD.rotated(angle) * ((HAND_DEPTH - depth) / FOCAL)
+		pose = pose.translated_local(Vector3.BACK * HEAD.y * ((HAND_DEPTH - depth) / FOCAL))
+	return pose
+
+
+func facing_pose(center: Vector2, angle: float, depth: float) -> Transform3D:
+	var pos := (center - CENTER) * (depth / FOCAL)
 	var axes := eye.basis * Basis(Vector3.RIGHT, PI / 2) * Basis(Vector3.UP, -angle)
 	return Transform3D(axes, eye.transform * Vector3(pos.x,-pos.y,-depth))
 

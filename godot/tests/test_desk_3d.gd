@@ -34,7 +34,8 @@ func _initialize() -> void:
 	view._set_grip(true)
 	await process_frame
 	await process_frame
-	check(not desk.visible, "切换扇形时隐藏 3D 场景")
+	check(desk.visible and desk._used == 0 and desk._top.visible and desk._top.transform.is_equal_approx(desk.deck_pose(24)),
+		"切换扇形保留同一张桌和牌堆，不重复绘制手牌和弃牌")
 	view._set_grip(false)
 	await process_frame
 	await process_frame
@@ -67,6 +68,21 @@ func _initialize() -> void:
 		"吃碰从最后一张的实际落点起飞，剩余弃牌不漂移")
 	desk.sync_river([], [], 6)
 	check(desk._river.is_empty(), "新局清空所有摆位")
+	desk.show_deck(1, false, 1.0)
+	check(not desk._stock.visible and desk._top.visible and desk._top.position.is_equal_approx(desk.DECK_POS),
+		"最后一张牌落在桌面")
+	desk.show_deck(0, false, 1.0)
+	check(not desk._stock.visible and not desk._top.visible, "牌堆摸空后不再显示")
+	view.game.stop_to_ready()
+	view.screen = "ready"
+	view._reduced_motion = true
+	await process_frame
+	await process_frame
+	view._start_opening()
+	await process_frame
+	await process_frame
+	check(view.screen == "table" and view.game.dealing and is_equal_approx(desk.eye.rotation_degrees.x, -55)
+		and not desk._titles[0].visible, "减少动画直接使用对局机位，不残留封面牌")
 	view.queue_free()
 	await process_frame
 	quit(1 if failed else 0)

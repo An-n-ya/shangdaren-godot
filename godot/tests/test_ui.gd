@@ -151,6 +151,8 @@ func _check_deal(v) -> void:
 		v.game.deal_made.connect(record)
 		var start_time: float = v._time
 		v._begin_game()
+		_check(v._incoming.level == v._full_deck() and v._incoming.level == v.game.wall + 1,
+			"首张发牌从题字牌落点出发")
 		var planned: Array = v._opening_hand.duplicate()
 		var positions := {}
 		var stationary := true
@@ -231,32 +233,37 @@ func _check_deal(v) -> void:
 
 
 func _check_title_cards(v) -> void:
-	var size: Vector2 = v.TITLE_CARD_SIZE
-	var face := Rect2(-size * 0.5, size)
-	var bounds := Rect2(0, 0, 1280, 454)
+	var desk = v._desk
+	var total: int = v._full_deck()
 	var fits := true
 	var rigid := true
-	var stacked := true
 	var docked := true
 	var letters: Array[Rect2] = []
-	for i in 3:
-		var start: Transform2D = v._title_card_pose(i, 0.0)
-		var stack: Transform2D = v._title_card_pose(i, 0.5)
-		var end: Transform2D = v._title_card_pose(i, 1.0)
-		var letter := start * Rect2(-39, -96, 78, 78)
-		for previous in letters:
-			fits = fits and not previous.intersects(letter)
-		letters.append(letter)
-		var middle: Transform2D = v._title_card_pose(1, 0.5)
-		stacked = stacked and stack.origin.distance_to(middle.origin) < 4.0 and stack.x.is_equal_approx(middle.x)
-		docked = docked and v.TRAY_RECT.encloses(end * face) and is_equal_approx(end.get_rotation(), PI * 0.5)
-		for step in 101:
-			var frame: Transform2D = v._title_card_pose(i, step / 100.0)
-			fits = fits and bounds.encloses(frame * face)
-			rigid = rigid and is_equal_approx(frame.x.length(), frame.y.length()) and frame.determinant() > 0.0
-	_check(rigid and is_equal_approx(size.y / size.x, v.LONG_RATIO), "开场全程保持长牌比例，牌面不挤压翻转")
+	for step in 101:
+		var t := step / 100.0
+		desk.frame_table(t)
+		for i in 3:
+			var pose: Transform3D = desk.title_pose(i, t, total)
+			var local: Transform3D = desk.eye.transform.affine_inverse() * pose
+			rigid = rigid and pose.basis.is_equal_approx(pose.basis.orthonormalized()) and pose.basis.determinant() > 0.0
+			for x in [-desk.WIDTH * 0.5, desk.WIDTH * 0.5]:
+				for z in [-desk.LENGTH * 0.5, desk.LENGTH * 0.5]:
+					var point: Vector3 = local * Vector3(x, 0, z)
+					var pixel: Vector2 = desk.CENTER + Vector2(point.x, -point.y) * desk.FOCAL / -point.z
+					fits = fits and Rect2(0, 0, 1280, 455).has_point(pixel)
+			if step == 0:
+				var glyph: Vector3 = local * Vector3(0, 0, -0.14)
+				var center: Vector2 = desk.CENTER + Vector2(glyph.x, -glyph.y) * desk.FOCAL / -glyph.z
+				var letter := Rect2(center - Vector2(38, 38), Vector2(76, 76))
+				for previous in letters:
+					fits = fits and not previous.intersects(letter)
+				letters.append(letter)
+			if t >= desk.LAND_AT:
+				docked = docked and pose.is_equal_approx(desk.deck_pose(total - [0, 2, 1][i]))
+	_check(rigid and desk._titles[0].mesh == desk._mesh, "题字牌全程使用对局长牌网格，不缩放变形")
 	_check(fits, "三张题字牌展开时字迹互不遮挡，全程不越界")
-	_check(stacked and docked, "三张长牌先收齐，再一起横向落入发牌起点")
+	_check(docked, "三张牌翻扣到牌堆顶部，落定后保持首张发牌的姿态")
+	desk.frame_table(0.0)
 
 
 func _check_long_card(v) -> void:
@@ -571,10 +578,12 @@ func _check_draws(v) -> void:
 			and slots[2].has("face_rect"), grip + "飞行时新牌未画入牌叠，旧的大仍显示")
 		var target: Rect2 = slots[1].pull_rect
 		var angle: float = slots[1].pose.get_rotation()
-		var start: Dictionary = v._deal_pose(target, angle, 0.0)
+		var start: Transform3D = v._desk.deck_pose(v.game.wall + 1)
+		v._desk.begin_frame(false)
+		v._insert_card(slots[1], 1, 0.0, v.game.wall + 1)
 		var middle: Dictionary = v._deal_pose(target, angle, 0.8)
 		var end: Dictionary = v._deal_pose(target, angle, 1.0)
-		_check(start.center.is_equal_approx(v.TRAY_RECT.get_center()) and middle.has("edge")
+		_check(v._desk._pool[0].transform.is_equal_approx(start) and middle.has("edge")
 			and middle.size == end.size and is_equal_approx(end.size.y / end.size.x, v.LONG_RATIO),
 			grip + "长牌从牌墙飞出，再等比例插入手牌")
 		v.game.my_turn = true
