@@ -22,7 +22,6 @@ var _action_hits := {}
 var _match_tile := -1
 var _claim_marks := {}
 var _hover_weights := {}
-var _last_brush := -1.0
 var _selected_seen := -1
 var _selected_at := 0.0
 var _returning: Variant = null
@@ -356,11 +355,7 @@ func _update_hover(pos: Vector2) -> void:
 			_hover_action = action
 			break
 	var slot := _hand_slot_at(pos) if _hover_action.is_empty() and not _draw_in_flight() else {}
-	var index: int = slot.get("index", -1)
-	if index != _hover_index and index >= 0 and _time - _last_brush > 0.055:
-		_sounds.play("brush")
-		_last_brush = _time
-	_hover_index = index
+	_hover_index = slot.get("index", -1)
 
 
 func _gui_input(event: InputEvent) -> void:
@@ -451,10 +446,8 @@ func _update_drag(pos: Vector2) -> void:
 	var speed: float = (pos.x - _drag.pos.x) / dt
 	if not _reduced_motion:
 		_drag.tilt = lerpf(_drag.tilt, clampf(speed * 0.00008, -0.14, 0.14), 0.72)
-	if _drag.discard and _can_discard_hand() and pos.y < DISCARD_LINE_Y and _drag.pos.y >= DISCARD_LINE_Y:
-		if _vibrate:
-			Input.vibrate_handheld(9)
-		_sounds.play("tap", 1.26, -8.0)
+	if _vibrate and _drag.discard and _can_discard_hand() and pos.y < DISCARD_LINE_Y and _drag.pos.y >= DISCARD_LINE_Y:
+		Input.vibrate_handheld(9)
 	_drag.motion_t = _time
 	_drag.pos = pos
 
@@ -585,7 +578,6 @@ func _end_drag(pos: Vector2) -> void:
 	if target < 0:
 		if not _reduced_motion and pos.distance_to(d.start) > 6.0:
 			_returning = {"drag": d, "from": pos, "t0": _time}
-		_sounds.play("brush", 0.78)
 		_drag = null
 		_press = null
 		queue_redraw()
@@ -604,7 +596,7 @@ func _end_drag(pos: Vector2) -> void:
 	_press = null
 	var dst: Array = _hand_cols[target]
 	dst.insert(dst.bsearch(tile), tile)
-	_sounds.play("tap")
+	_sounds.play("tap", 0.95, -3.0)
 	if d.drawn:
 		_drawn_col = dst
 	game.selected_index = -1
