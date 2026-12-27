@@ -13,6 +13,7 @@ const PAPER := preload("res://assets/table/ledger.webp")
 const STOCK := preload("res://assets/desk/stock.gdshader")
 const STOCK_LAYER := 0.008
 const LAND_AT := 0.93
+const TITLE_BREATH_PERIOD := 4.6
 const DECK_ANGLE := -1.50
 const DECK_POS := Vector3(-1.99, 0.004, -2.25)
 const FOCAL := 1215.0
@@ -144,7 +145,7 @@ func deck_pose(n: int) -> Transform3D:
 	return Transform3D(back, DECK_POS + Vector3.UP * ((n - 1) * STOCK_LAYER))
 
 
-func show_deck(count: int, opening: bool, t: float) -> void:
+func show_deck(count: int, opening: bool, t: float, scene_time := 0.0) -> void:
 	var remaining := count - 3 if opening else count
 	_top.visible = remaining > 0
 	_stock.visible = remaining > 1
@@ -158,17 +159,22 @@ func show_deck(count: int, opening: bool, t: float) -> void:
 		var title := _titles[i]
 		title.visible = opening
 		if opening:
-			title.transform = title_pose(i, t, count)
+			title.transform = title_pose(i, t, count, scene_time)
 			title.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON if t > 0.7 else GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 
 
 ## 先绕牌尾收拢，再将三张牌当作一叠翻扣。翻面后最靠近镜头的“大”在最下层。
-func title_pose(i: int, t: float, count: int) -> Transform3D:
+func title_pose(i: int, t: float, count: int, scene_time: float) -> Transform3D:
 	var side := i - 1
 	var delay := 0.045 if side > 0 else 0.0
+	# “大”先浮起，两侧稍后跟随。收牌时从当前相位渐退，翻扣前回到原轨迹。
+	var phase := TAU * scene_time / TITLE_BREATH_PERIOD
+	var idle := 1.0 - smoothstep(0.0, 0.36, t)
+	var lift := 3.0 * sin(phase - absf(side) * 0.55 - side * 0.14) * idle
+	var fan := 0.004 * sin(phase - 0.72) * idle
 	var open := sin(PI * smoothstep(0.0, 0.24, t))
 	var close := smoothstep(0.075 + delay, 0.365 + delay, t)
-	var angle := side * (0.36 + open * 0.034) * (1.0 - close)
+	var angle := side * (0.36 + fan + open * 0.034) * (1.0 - close)
 	var spread := Basis(Vector3.UP, -angle)
 	var grip := Vector3.BACK * 0.87
 	var layer: int = [0, 2, 1][i]
@@ -176,8 +182,8 @@ func title_pose(i: int, t: float, count: int) -> Transform3D:
 	var travel := smoothstep(0.38, LAND_AT, t)
 	var flip := smoothstep(0.405, 0.865, t)
 	var target := deck_pose(count)
-	var depth := lerpf(3.75, 3.56, smoothstep(0.0, 0.36, t))
-	var start := facing_pose(Vector2(640, 224 - 5 * open), 0, depth)
+	var depth := lerpf(3.56, 3.75, idle)
+	var start := facing_pose(Vector2(640, 224 - 5 * open - lift), 0, depth)
 	var center := start.origin.lerp(target.origin, travel)
 	center += eye.basis * Vector3(0.52, -0.26, 0.18) * sin(PI * travel)
 	var pose := Transform3D(start.basis.slerp(target.basis, flip), center)

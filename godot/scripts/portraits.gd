@@ -29,12 +29,13 @@ static func mood_for(seat: int, active: bool, result: Variant) -> Mood:
 	return Mood.THINK if active else Mood.IDLE
 
 
-func draw(canvas: CanvasItem, seat: int, center: Vector2, radius: float, mood: Mood, pulse := 0.0) -> void:
+func draw(canvas: CanvasItem, seat: int, center: Vector2, radius: float, mood: Mood, pulse := 0.0, opacity := 1.0) -> void:
+	var tint := Color(1, 1, 1, opacity)
 	var gold := Color("ddb378") if mood == Mood.IDLE else Color("ffde91")
 	if pulse > 0.0:
-		canvas.draw_circle(center, radius + 6 + pulse * 2, Color(gold, 0.14 + 0.16 * pulse), true, -1, true)
-	canvas.draw_circle(center + Vector2.DOWN * 2, radius + 4, Color("160f0ab3"), true, -1, true)
-	canvas.draw_circle(center, radius + 3, gold, true, -1, true)
-	canvas.draw_circle(center, radius + 1.5, Color("312218"), true, -1, true)
+		canvas.draw_circle(center, radius + 6 + pulse * 2, Color(gold, 0.14 + 0.16 * pulse) * tint, true, -1, true)
+	canvas.draw_circle(center + Vector2.DOWN * 2, radius + 4, Color("160f0ab3") * tint, true, -1, true)
+	canvas.draw_circle(center, radius + 3, gold * tint, true, -1, true)
+	canvas.draw_circle(center, radius + 1.5, Color("312218") * tint, true, -1, true)
 	var transform := Transform2D(0.0, Vector2.ONE * radius, 0.0, center)
-	canvas.draw_colored_polygon(transform * _circle, Color.WHITE, _uv[seat][mood], ATLAS)
+	canvas.draw_colored_polygon(transform * _circle, tint, _uv[seat][mood], ATLAS)

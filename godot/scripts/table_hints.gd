@@ -24,24 +24,29 @@ func shape(game: SdrGame) -> Variant:
 
 func claims(game: SdrGame) -> Dictionary:
 	var pending = game.pending_claim
-	if pending == null:
+	if pending == null and game.turn_gangs.is_empty():
 		return {}
-	if is_same(pending, _response):
+	var response = pending if pending != null else game.turn_gangs
+	if is_same(response, _response):
 		return _claims
-	_response = pending
+	_response = response
 	_claims = {}
 	var hand: Array = game.hands[Rules.ME]
 	var melds: Array = game.melds[Rules.ME]
 	var before: float = game.rules.analyze(hand, melds).hu
 	# 只预览本次实际提供的动作（引擎可能因其他玩家已响应而过滤部分选项）。
-	for action in game.engine.claim_actions(Rules.ME, pending.tile, pending.from):
-		if action.type not in pending.options or action.type not in ["peng", "chi"]:
-			continue
+	var actions := game.turn_gangs.duplicate()
+	if pending != null:
+		for action in game.engine.claim_actions(Rules.ME, pending.tile, pending.from):
+			if action.type in pending.options and action.type in ["peng", "chi", "gang"]:
+				actions[action.type] = action
+	for key in actions:
+		var action: Dictionary = actions[key]
 		var left := hand.duplicate()
-		for t in action.pair:
-			left.erase(t)
-		var after: float = game.rules.analyze(left, melds + [Rules.meld_from_action(action)]).hu
-		_claims[action.type] = {"pair": action.pair, "hu": after, "delta": after - before}
+		var groups := melds.duplicate()
+		Rules.apply_meld(action, left, groups)
+		var after: float = game.rules.analyze(left, groups).hu
+		_claims[key] = {"cost": Rules.meld_cost(action), "hu": after, "delta": after - before}
 	return _claims
 
 

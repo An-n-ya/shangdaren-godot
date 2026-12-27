@@ -2,13 +2,13 @@ extends RefCounted
 ## 同步单局引擎。step 一次推进一个阶段，不读取时钟、场景树、玩家偏好或 AI。
 ## 主动回合提交一个动作，响应阶段同时提交两家的动作，发牌和摸牌阶段无需输入。
 enum Phase { IDLE, DEAL, TURN, CLAIM, DISCARD_ONLY, DRAW, FINISHED }
-const PRIORITY := {"pass": 0, "chi": 1, "peng": 2, "hu": 3}
+const PRIORITY := {"pass": 0, "chi": 1, "peng": 2, "gang": 3, "hu": 4}
 
 var rules: Rules
 var hands: Array = [[], [], []]
 var melds: Array = [[], [], []]
 var river: Array[int] = []
-var river_seats: Array[int] = []  # 与 river 同步，吃碰打断轮序时仍能定位出牌人。
+var river_seats: Array[int] = []  # 与 river 同步，吃碰杠打断轮序时仍能定位出牌人。
 var wall_tiles: Array = []
 var phase := Phase.IDLE
 var current_seat := Rules.ME
@@ -100,6 +100,8 @@ func claim_actions(seat: int, tile: int, from_seat: int) -> Array:
 	var cfg := rules.config
 	var hand: Array = hands[seat]
 	if melds[seat].size() < cfg.win_groups and hand.size() > 2:
+		if cfg.allow_gang and not wall_tiles.is_empty() and hand.count(tile) >= 3:
+			options.append({"type": "gang", "seat": seat, "tile": tile, "mode": "open"})
 		if cfg.allow_peng and hand.count(tile) >= 2:
 			options.append({"type": "peng", "seat": seat, "tile": tile, "pair": [tile, tile]})
 		if cfg.allow_chi and (not cfg.chi_only_previous or seat == (from_seat + 1) % Rules.SEATS):
@@ -109,6 +111,25 @@ func claim_actions(seat: int, tile: int, from_seat: int) -> Array:
 			if pair[0] in hand and pair[1] in hand:
 				options.append({"type": "chi", "seat": seat, "tile": tile, "pair": pair})
 	options.append({"type": "pass", "seat": seat, "tile": tile})
+	return options
+
+
+func _turn_gangs(seat: int) -> Array:
+	var options := []
+	if not rules.config.allow_gang or wall_tiles.is_empty():
+		return options
+	var hand: Array = hands[seat]
+	var groups: Array = melds[seat]
+	if groups.size() < rules.config.win_groups:
+		var counts := {}
+		for tile in hand:
+			counts[tile] = counts.get(tile, 0) + 1
+			if counts[tile] == 4:
+				options.append({"type": "gang", "seat": seat, "tile": tile, "mode": "concealed"})
+	for i in groups.size():
+		var group: Dictionary = groups[i]
+		if group.type == Rules.MELD_PENG and group.tiles[0] in hand:
+			options.append({"type": "gang", "seat": seat, "tile": group.tiles[0], "mode": "added", "index": i})
 	return options
 
 
@@ -139,9 +160,9 @@ func legal_actions(seat: int, committed: Array = []) -> Array:
 		return replies
 	if seat != current_seat or phase not in [Phase.TURN, Phase.DISCARD_ONLY]:
 		return []
+	var options := _turn_gangs(seat) if phase == Phase.TURN else []
 	if phase == Phase.TURN and win_for(seat) != null:
-		return [{"type": "self", "seat": seat}, {"type": "pass", "seat": seat}]
-	var options := []
+		return [{"type": "self", "seat": seat}] + options + [{"type": "pass", "seat": seat}]
 	var seen := {}
 	for tile in hands[seat]:
 		if not seen.has(tile):
@@ -199,14 +220,23 @@ func _resolve(actions: Array) -> Dictionary:
 		current_seat = (current_seat + 1) % Rules.SEATS
 		phase = Phase.DRAW
 		return {"kind": "pass"}
-	var tile: int = river.pop_back()
+	river.pop_back()
 	river_seats.pop_back()
 	current_seat = best.seat
-	for t in best.pair:
-		hands[current_seat].erase(t)
-	melds[current_seat].append(Rules.meld_from_action(best))
-	phase = Phase.DISCARD_ONLY
-	return {"kind": best.type, "seat": current_seat, "tile": tile}
+	return _meld(best)
+
+
+func _meld(action: Dictionary) -> Dictionary:
+	Rules.apply_meld(action, hands[current_seat], melds[current_seat])
+	var event := {"kind": action.type, "seat": current_seat, "tile": action.tile}
+	if action.type == "gang":
+		# 保留当前座位，补摸后仍可自摸或继续杠。
+		phase = Phase.DRAW
+		event.mode = action.mode
+		event.index = action.get("index", melds[current_seat].size() - 1)
+	else:
+		phase = Phase.DISCARD_ONLY
+	return event
 
 
 ## 非法动作返回空字典。整批响应验证通过后才会修改牌局。
@@ -241,6 +271,8 @@ func step(actions: Array = []) -> Dictionary:
 	var chosen: Dictionary = actions[0]
 	if chosen.type == "self":
 		return _finish(current_seat, true)
+	if chosen.type == "gang":
+		return _meld(chosen)
 	if chosen.type == "pass":
 		phase = Phase.DISCARD_ONLY
 		return {"kind": "pass"}

@@ -37,10 +37,18 @@ func _initialize() -> void:
 	await _check_p1(v)
 	v._handle_tap(v.START_RECT.get_center())
 	await _frames(3)
-	_check(v.screen == "opening" and v._hot.is_empty(), "题字牌合拢时锁定入口")
-	await create_timer(v.OPENING_DURATION).timeout
+	_check(v.screen == "creating" and v._hot.is_empty(), "题字牌合拢时锁定入口")
+	await create_timer(v.CREATE_DURATION).timeout
 	await _frames(2)
-	_check(v.screen == "table" and v.game.running, "点准备进入牌桌并开局")
+	_check(v.screen == "room" and not v._night._painting.region_enabled, "房间机位展示完整江景")
+	var room_time: float = v._scene_time
+	v._handle_tap(v.START_RECT.get_center())
+	var match_deadline: float = v._time + 5.0
+	while v.screen != "table" and v._time < match_deadline:
+		await process_frame
+	await _frames(2)
+	_check(v.screen == "table" and v.game.running, "匹配结束进入牌桌并开局")
+	_check(v._scene_time > room_time and v._night._painting.region_enabled, "入桌后夜景继续，裁去桌下的江面")
 	_check(v._deal_active, "开局触发发牌动画")
 	var deadline: float = v._time + 10.0
 	while (v._deal_active or not v.game.my_turn) and v._time < deadline:
@@ -78,8 +86,10 @@ func _initialize() -> void:
 	await _frames(2)
 	_check(not v._show_rules and v._show_settings, "规则返回设置")
 	v._handle_tap(Vector2(640, 473))
+	await create_timer(v.OPENING_DURATION).timeout
 	await _frames(2)
-	_check(v.screen == "ready" and not v.game.running and not v._show_settings, "设置返回准备界面")
+	_check(v.screen == "room" and not v.game.running and not v._show_settings, "设置返回房间")
+	_check(not v._night._painting.region_enabled, "退出牌桌后重新展示完整江景")
 
 	v._handle_tap(v.START_RECT.get_center())
 	await _frames(3)
@@ -243,7 +253,7 @@ func _check_title_cards(v) -> void:
 		var t := step / 100.0
 		desk.frame_table(t)
 		for i in 3:
-			var pose: Transform3D = desk.title_pose(i, t, total)
+			var pose: Transform3D = desk.title_pose(i, t, total, v._scene_time + t * v.CREATE_DURATION)
 			var local: Transform3D = desk.eye.transform.affine_inverse() * pose
 			rigid = rigid and pose.basis.is_equal_approx(pose.basis.orthonormalized()) and pose.basis.determinant() > 0.0
 			for x in [-desk.WIDTH * 0.5, desk.WIDTH * 0.5]:
@@ -312,7 +322,7 @@ func _check_zones(v) -> void:
 		Rect2(16, 638, 160, 70), Rect2(250, 353, 780, 327), v.CENTER_RECT]
 	for seat in Rules.SEATS:
 		for mi in 7:
-			for i in 3:
+			for i in 4:
 				rects.append(v._meld_slot_rect(seat, mi, i))
 	for i in rects.size():
 		for j in i:
@@ -568,35 +578,97 @@ func _check_draws(v) -> void:
 		_check(slots.map(func(s): return s.tile) == [0, 1, 2]
 			and slots[0].rect.position.y < slots[1].rect.position.y
 			and slots[1].rect.position.y < slots[2].rect.position.y, grip + "从上往下读上大人")
+		var original := slots.map(func(s): return s.rect)
 		v.game.engine.phase = SdrGame.Phase.DRAW
 		v.game.wall_tiles.append(1)
 		v.game._present(v.game.engine.step())
 		await _frames(2)
-		_check(slots.map(func(s): return s.tile) == [0, 1, 1, 2]
-			and slots.filter(func(s): return s.drawn) == [slots[1]], grip + "摸大插入上方的同字位置")
-		_check(v._draw_in_flight() and v._fx.target == slots[1] and not slots[1].has("face_rect")
-			and slots[2].has("face_rect"), grip + "飞行时新牌未画入牌叠，旧的大仍显示")
-		var target: Rect2 = slots[1].pull_rect
-		var angle: float = slots[1].pose.get_rotation()
-		var start: Transform3D = v._desk.deck_pose(v.game.wall + 1)
+		var loose: Dictionary = slots.back()
+		_check(slots.map(func(s): return s.tile) == [0, 1, 2, 1] and loose.drawn and loose.index == 2
+			and v._hand_cols == [[0, 1, 2]] and slots.slice(0, 3).map(func(s): return s.rect) == original,
+			grip + "摸到同字牌保留旧牌位置，最后一张大独立编号")
+		_check(v._draw_in_flight() and v._fx.target == loose and not loose.has("face_rect")
+			and slots[1].has("face_rect"), grip + "新牌飞行中只绘制一次")
+		v._focus_t = v._time
 		v._desk.begin_frame(false)
-		v._insert_card(slots[1], 1, 0.0, v.game.wall + 1)
-		var middle: Dictionary = v._deal_pose(target, angle, 0.8)
-		var end: Dictionary = v._deal_pose(target, angle, 1.0)
-		_check(v._desk._pool[0].transform.is_equal_approx(start) and middle.has("edge")
-			and middle.size == end.size and is_equal_approx(end.size.y / end.size.x, v.LONG_RATIO),
-			grip + "长牌从牌墙飞出，再等比例插入手牌")
-		v.game.my_turn = true
+		v._draw_action_fx()
+		_check(v._desk._pool[0].transform.is_equal_approx(v._desk.deck_pose(v.game.wall + 1)),
+			grip + "从原牌堆顶部飞往右侧")
+		v.game._run_game(v.game._run_id)
 		_check(not v._can_drag_hand(), grip + "摸牌飞行时不能点选或拖出手牌")
-		v._focus_t = v._time - SdrGame.DRAW_FLIGHT * 0.72
+		v._focus_t = v._time - SdrGame.DRAW_FLIGHT
 		await _frames(2)
-		_check(_check_pull(v, slots[1], v._deal_pose(target, angle, v._fx_progress())),
-			grip + "插入途中牌尾有正确遮挡")
-		await create_timer(SdrGame.DRAW_FLIGHT).timeout
+		loose = slots.back()
+		var right: Rect2 = v._hand_layout.back().frame * v._hand_layout.back().area
+		_check(loose.rect.position.x > right.end.x and loose.face_rect.size == v.CARD_SIZE
+			and v._can_drag_hand() and v._hand_slot_at(loose.rect.get_center()).index == 2,
+			grip + "右边整张悬牌独立可操作")
+		var src: Vector2 = loose.rect.get_center()
+		var dst: Vector2 = slots[1].rect.get_center()
+		v._on_pointer_down(src)
+		v._on_pointer_move(dst)
+		_check(v._drag_pose(v._drag, dst).center.is_equal_approx(dst) and v._drop_col_at(dst) == -1,
+			grip + "悬牌完整跟手且不能提前并入同字列")
+		v._on_pointer_up(dst)
+		await create_timer(v.RETURN_TIME + 0.02).timeout
+		_check(v._hand_cols == [[0, 1, 2]] and slots.back().drawn and slots.back().rect == loose.rect,
+			grip + "取消拖拽回到右侧")
+		v.game.request_discard(0)
 		await _frames(2)
-		_check(not v._draw_in_flight() and not v._pull_mask.visible and v._can_drag_hand()
-			and slots[1].has("face_rect") and slots.filter(func(s): return s.drawn) == [slots[1]],
-			grip + "落位后上大大人全部可见，新大带红点并可操作")
+		_check(v._fx.join_index == 0 and v._fx.before[0].rect == loose.rect
+			and v._fx.before[1].rect == original[1] and not slots[0].has("face_rect"),
+			grip + "打出上之后新大从右侧补位，旧大保留自己的起点")
+		v._focus_t = v._time - SdrGame.DISCARD_FLIGHT * 0.78
+		await _frames(2)
+		_check(v._fx.target == slots[0] and not slots[0].has("face_rect") and slots[1].has("face_rect")
+			and (v._pull_mask.visible if fan else v._desk._pool[v._desk._used - 2].visible),
+			grip + "插入时新牌只绘制动态牌面，原来的同字牌仍在")
+		v._focus_t = v._time - SdrGame.DISCARD_FLIGHT
+		await _frames(2)
+		_check(v._hand_cols == [[1, 1, 2]] and slots.size() == 3
+			and slots.all(func(s): return not s.drawn and s.has("face_rect")),
+			grip + "归位后没有残留悬牌或红点")
+
+		for discard_new in [false, true]:
+			v._demo_base()
+			v.game.hands[0] = [0, 0, 1, 2, 3]
+			v._hand_cols = [[0, 1, 2], [3]]
+			v.game.drawn_tile = 0
+			v.game._run_game(v.game._run_id)
+			await _frames(2)
+			var point: Vector2 = slots.back().rect.get_center() if discard_new else slots[0].rect.get_center()
+			v._on_pointer_down(point)
+			if discard_new:
+				var end := Vector2(750, 260)
+				v._on_pointer_move(end)
+				v._on_pointer_up(end)
+			else:
+				v._on_pointer_up(point)
+				await _frames(2)
+				v._handle_tap(slots[0].rect.get_center())
+			await _frames(2)
+			_check(v.game.river.back() == 0 and v._fx.join_index == (-1 if discard_new else 0)
+				and v._hand_cols == [[0, 1, 2], [3]] and slots.size() == 4,
+				grip + ("拖出新上不重排旧牌" if discard_new else "打出旧上时新上补入原句"))
+
+		v._demo_base()
+		v._reduced_motion = true
+		v._show_counts = true
+		v.game.hands[0] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18]
+		for tile in v.game.hands[0]:
+			v._hand_cols.append([tile])
+		v.game.engine.phase = SdrGame.Phase.DRAW
+		v.game.wall_tiles.append(0)
+		v.game._present(v.game.engine.step())
+		await _frames(2)
+		_check(slots.back().drawn and slots.back().has("face_rect") and slots.back().rect.end.x < v.COUNTS_PANEL.position.x,
+			grip + "减少动画时仍独立显示新牌，最宽布局避开牌表")
+		v.game._present(v.game.engine.step([{"seat": 0, "type": "discard", "tile": 18}]))
+		await _frames(2)
+		_check(v._hand_cols[0] == [0, 0] and slots.size() == 19 and not slots.back().drawn,
+			grip + "托管打出旧牌后新牌立即归位")
+		v._show_counts = false
+		v._reduced_motion = false
 	v._set_grip(false)
 	v._demo_base()
 	v._hand_cols = [[0, 2], [1, 2]]
@@ -648,7 +720,6 @@ func _check_duplicates(v) -> void:
 	v.game.hands[0] = [0, 0, 1, 2]
 	v._hand_cols = [[0], [0, 1, 2]]
 	v.game.my_turn = true
-	v.game.drawn_tile = 0
 	await _frames(3)
 	var first: Rect2 = v._hand_slots[0].rect
 	var second: Rect2 = v._hand_slots[1].rect
@@ -758,7 +829,7 @@ func _check_p1(v) -> void:
 	v.game.engine.phase = SdrGame.Phase.DRAW
 	v.game._present(v.game.engine.step())
 	await _frames(2)
-	_check(v.game.result.fan == 0 and v._hot.size() == 3, "流局展示零分，三个结算入口可用")
+	_check(v.game.result.fan == 0 and v._hot.size() == 4, "流局展示零分，含返回房间的四个结算入口可用")
 	v._demo_base()
 	var hand := [0, 0, 0, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 23, 23]
 	v.game.hands[Rules.OPP] = hand.slice(0, -1)

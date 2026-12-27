@@ -1,19 +1,34 @@
-extends RefCounted
+extends Node2D
 ## 清江茶馆。山水、灯影和悬灯分别绘制，开场时远岸与近处桌沿有不同景深。
 
 const NIGHT := preload("res://assets/table/qingjiang_night.png")
 const LANTERN := preload("res://assets/table/lantern.png")
-# 原画中的窗灯位置。水面倒影以同一水平坐标为中心。
-const WINDOWS := [Vector2(565, 380), Vector2(613, 375), Vector2(927, 378),
-	Vector2(1174, 343), Vector2(1251, 369), Vector2(1370, 359), Vector2(1469, 296),
-	Vector2(1570, 339), Vector2(1669, 305), Vector2(1812, 260), Vector2(1899, 245),
-	Vector2(1972, 300), Vector2(2081, 258)]
+const RIVER := preload("res://assets/table/river_night.gdshader")
 const HANGER := Vector2(289, -6)
-const AMBER := Color("ffc263")
+
+var _painting := Sprite2D.new()
+var _weather := ShaderMaterial.new()
+var _opening := 1.0
+var _time := 0.0
 var _glow := GradientTexture2D.new()
 
 
-func _init() -> void:
+func _ready() -> void:
+	# 小块可平铺噪声由薄雾和水波共用。只生成一次，首帧即可取样。
+	var noise := FastNoiseLite.new()
+	noise.frequency = 0.046
+	noise.fractal_octaves = 3
+	var currents := ImageTexture.create_from_image(noise.get_seamless_image(256, 256))
+	_weather.shader = RIVER
+	_weather.set_shader_parameter("currents", currents)
+	_painting.texture = NIGHT
+	_painting.texture_filter = TEXTURE_FILTER_LINEAR_WITH_MIPMAPS
+	_painting.material = _weather
+	_painting.centered = false
+	# 对局机位下江面完全被牌桌挡住，省去下方不可见的水波运算。
+	_painting.region_rect = Rect2(0, 0, NIGHT.get_width(), 390)
+	_painting.show_behind_parent = true
+	add_child(_painting)
 	var ramp := Gradient.new()
 	ramp.offsets = PackedFloat32Array([0, 0.22, 0.54, 1])
 	ramp.colors = PackedColorArray([Color.WHITE, Color(1, 1, 1, 0.64), Color(1, 1, 1, 0.18), Color(1, 1, 1, 0)])
@@ -23,6 +38,7 @@ func _init() -> void:
 	_glow.fill_from = Vector2(0.5, 0.5)
 	_glow.fill_to = Vector2(1.0, 0.5)
 	_glow.gradient = ramp
+	update_scene(_opening, _time)
 
 
 func _light(canvas: CanvasItem, center: Vector2, size: Vector2, color: Color) -> void:
@@ -35,26 +51,19 @@ func landscape(opening: float) -> Rect2:
 	return Rect2(-8, lerpf(-86, -1, opening), width, width / 3)
 
 
-func draw(canvas: CanvasItem, opening: float, time: float) -> void:
+func update_scene(opening: float, time: float) -> void:
+	_opening = opening
+	_time = time
 	var frame := landscape(opening)
-	canvas.draw_texture_rect(NIGHT, frame, false)
-	var scale := frame.size.x / NIGHT.get_width()
-	# 两层薄雾沿山谷移动，窗灯和水面高光的频率相互独立。
-	for i in 4:
-		var drift := sin(time * (0.085 + i * 0.014) + 2.4 * i)
-		var pos := Vector2(422 + i * 298 + 116 * drift, 252 + 53 * sin(i * 2.5 + time * 0.054))
-		_light(canvas, frame.position + pos * scale, Vector2(550, 76) * scale, Color("b6dafa24"))
-	for i in WINDOWS.size():
-		var window: Vector2 = WINDOWS[i]
-		var light := 0.19 + 0.095 * sin(time * 1.3 + i * 2.3) + 0.04 * sin(time * 3.4 - i)
-		_light(canvas, frame.position + window * scale, Vector2(95, 58) * scale, Color(AMBER, light))
-		for j in 4:
-			var phase := time * (1.8 + 0.17 * j) + i * 1.9 + j * 3.7
-			var wave := Vector2(window.x + 10 * sin(phase * 0.7), 417 + j * 21 + 5 * sin(phase))
-			var shimmer := 0.5 + 0.5 * sin(phase)
-			_light(canvas, frame.position + wave * scale, Vector2(10 + 44 * shimmer, 4) * scale,
-				Color(AMBER, shimmer * 0.64))
-	_draw_lantern(canvas, opening, time)
+	_painting.region_enabled = opening == 0.0
+	_painting.position = frame.position
+	_painting.scale = frame.size / NIGHT.get_size()
+	_weather.set_shader_parameter("seconds", time)
+	queue_redraw()
+
+
+func _draw() -> void:
+	_draw_lantern(self, _opening, _time)
 
 
 func swing(time: float) -> float:

@@ -3,6 +3,14 @@ extends SceneTree
 
 const Portraits := preload("res://scripts/portraits.gd")
 
+class SoundRecorder extends "res://scripts/table_sounds.gd":
+	var calls := []
+
+	func play(key: String, _pitch := 1.0, _db := 0.0) -> void:
+		if enabled:
+			calls.append(key)
+
+
 var failures := 0
 var v
 
@@ -40,13 +48,17 @@ func fixture(chars: String, exposed: Array = []) -> void:
 func _initialize() -> void:
 	v = load("res://scenes/Main.tscn").instantiate()
 	v._preferences_path = ""
+	v._sounds.free()
+	v._sounds = SoundRecorder.new()
 	root.add_child(v)
 	await frames()
 	await preferences()
 	await night_and_portraits()
 	await claims()
+	await gangs()
 	await waits()
 	await movement()
+	await discard_sounds()
 	await scoring()
 	v.game.stop_to_ready()
 	v.queue_free()
@@ -82,7 +94,8 @@ func preferences() -> void:
 	var distinct := {}
 	for clip in v._sounds._clips.values():
 		distinct[clip.data.hex_encode().hash()] = clip.data.size() > 1000
-	check(distinct.size() == 5 and false not in distinct.values(), "五种纸牌与印章音效生成不同的 PCM 片段")
+	check(distinct.size() == 4 + v._sounds.LANDINGS.size() and false not in distinct.values(),
+		"取牌、发牌、轻点、印章和不同落牌声均有独立的 PCM 片段")
 
 
 func night_and_portraits() -> void:
@@ -92,8 +105,12 @@ func night_and_portraits() -> void:
 	v._reduced_motion = true
 	var frozen: float = v._scene_time
 	await frames()
-	check(v._scene_time == frozen, "减少动画同时停止灯笼、薄雾和水面")
+	var sky: ShaderMaterial = v._night._painting.material
+	check(v._scene_time == frozen and is_equal_approx(sky.get_shader_parameter("seconds"), frozen),
+		"减少动画同时停止灯笼、月光、薄雾和水面")
 	v._reduced_motion = false
+	await frames()
+	check(sky.get_shader_parameter("seconds") > frozen, "恢复动画后夜景从暂停处继续")
 	for opening in [0.0, 0.5, 1.0]:
 		var frame: Rect2 = v._night.landscape(opening)
 		check(frame.encloses(Rect2(0, 0, 1280, lerpf(280, 390, opening))), "开场进度 %.1f 远景覆盖桌沿" % opening)
@@ -151,6 +168,64 @@ func claims() -> void:
 	v.game.claim_remaining = 0
 	await frames()
 	check(v._claim_marks.is_empty() and v._hover_action == "", "响应超时不残留高亮")
+
+
+func gangs() -> void:
+	for fan in [false, true]:
+		v._set_grip(fan)
+		fixture("孔孔孔化化化七十士尔小生八九子佳作仁礼")
+		v.game.engine.river_seats.clear()
+		v.game.engine.current_seat = 2
+		v.game.hands[2] = [3]
+		v.game.engine.wall_tiles = [23]
+		v.game._present(v.game.engine.step([{"type": "discard", "seat": 2, "tile": 3}]))
+		v.game._run_game(v.game._run_id)
+		await frames()
+		check(v._action_hits.has("gang") and "可杠、碰" in v.game.hint_text(), "接杠和碰可同时选择")
+		var point: Vector2 = v._action_hits.gang.get_center()
+		v._on_pointer_down(point)
+		await frames()
+		check(marked_tiles() == [3, 3, 3] and v._hints.claims(v.game).gang.delta == 1,
+			"杠预览只亮三张孔，扣除暗克后净增一胡")
+		v._on_pointer_up(point)
+		await frames()
+		check(v._fx.kind == "claim" and v._fx.items.size() == 4
+			and v._fx.items.filter(func(item): return item.from == v.CENTER_RECT).size() == 1,
+			"杠从牌河取一张，从手中取三张")
+		for i in 180:
+			if v.game.can_self_hu:
+				break
+			await process_frame
+		check(v.game.can_self_hu and v.game.drawn_tile == 23 and v.game.wall == 0
+			and (fan or v._desk._used == 21), "杠后补摸礼可自摸，平铺显示全部 21 张")
+		v.game.declare_self_hu()
+		await frames()
+		v._skip_score()
+		check(v._score_total() == 13 and "孔孔孔孔 +4 胡" in v._share_text(), "结算和分享均按一组四胡计算")
+
+	fixture("孔孔孔孔化化化化七")
+	v.game.engine.wall_tiles = [23]
+	v.game._run_game(v.game._run_id)
+	await frames()
+	check(v.game.turn_gangs.size() == 2 and v._can_discard_hand(), "两个暗杠可任选或直接弃牌")
+	var second: Vector2 = v._action_hits[v.game.turn_gangs.keys()[1]].get_center()
+	v._on_pointer_down(second)
+	v._on_pointer_up(second)
+	await frames()
+	check(v.game.melds[0][0].tiles == [6, 6, 6, 6] and v._fx.items.size() == 4
+		and v._fx.items.all(func(item): return item.from != v.CENTER_RECT), "暗杠选中第二组，四张都从手中飞出")
+
+	fixture("孔化")
+	v.game.melds[0] = [{"type": "peng", "tiles": [3, 3, 3]}, {"type": "seq", "tiles": [9, 10, 11]}]
+	v.game.engine.wall_tiles = [23]
+	v.game._run_game(v.game._run_id)
+	await frames()
+	var add: Vector2 = v._action_hits[v.game.turn_gangs.keys()[0]].get_center()
+	v._on_pointer_down(add)
+	v._on_pointer_up(add)
+	await frames()
+	check(v._fx.mi == 0 and v._fx.first == 3 and v._fx.items.size() == 1
+		and v.game.melds[0].size() == 2, "补杠只向原明克飞入一张")
 
 
 func marked_tiles() -> Array:
@@ -212,6 +287,29 @@ func movement() -> void:
 	check(v._returning != null, "无效落点触发回落")
 	await create_timer(v.RETURN_TIME + 0.05).timeout
 	check(v._returning == null and v.game.river.is_empty() and not v._pull_mask.visible, "回落完成且不出牌")
+
+
+func discard_sounds() -> void:
+	for drag in [false, true]:
+		fixture("上大人孔乙")
+		v.game._run_game(v.game._run_id)
+		await frames()
+		var src: Vector2 = v._hand_slots[0].rect.get_center()
+		var dest := Vector2(640, 230)
+		if not drag:
+			v._handle_tap(src)
+			await frames()
+		v._sounds.calls.clear()
+		v._on_pointer_down(src)
+		if drag:
+			v._on_pointer_move(dest)
+		v._on_pointer_up(dest if drag else src)
+		await frames()
+		var action := "拖拽" if drag else "点选"
+		check(v._fx.kind == "discard" and v._sounds.calls.is_empty(), action + "出牌途中没有摩擦声")
+		v._focus_t = v._time - SdrGame.DISCARD_FLIGHT
+		await frames()
+		check(v._sounds.calls == ["land"], action + "出牌只在落桌时响一次")
 
 
 func scoring() -> void:

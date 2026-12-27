@@ -19,3 +19,4 @@ jing_rounds = Array[int]([])
 allow_chi = true
 chi_only_previous = true
 allow_peng = true
+allow_gang = false

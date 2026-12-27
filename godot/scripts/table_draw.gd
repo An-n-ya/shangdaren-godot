@@ -2,7 +2,6 @@ class_name TableDraw
 extends Control
 ## 清江茶馆背景、青绒牌桌、竖排牌面和通用控件。
 
-var _night := preload("res://scripts/river_night.gd").new()
 const LETTERING := preload("res://assets/cards/lettering.svg")
 const REVERSE := preload("res://assets/cards/reverse.svg")
 const COIN := preload("res://assets/cards/coin.svg")

@@ -13,6 +13,7 @@ const OPP2 := 2
 const SEATS := 3
 
 const MELD_PENG := "peng"
+const MELD_GANG := "gang"
 const MELD_SEQ := "seq"
 
 
@@ -65,11 +66,13 @@ func jing_hu(tiles: Array, exposed: bool) -> float:
 	return hu
 
 
-## 只有已吃碰的组算明组，接胡补成的组沿用暗组计分。
+## 杠统一计基础分，明暗只影响精牌分。接胡补成的组沿用暗组计分。
 func group_hu(kind: String, tiles: Array, exposed: bool) -> float:
 	var hu := jing_hu(tiles, exposed)
 	if round_of(tiles[0]) in config.scoring_rounds:
-		if kind == MELD_PENG:
+		if kind == MELD_GANG:
+			hu += config.gang_hu
+		elif kind == MELD_PENG:
 			hu += config.exposed_triplet_hu if exposed else config.concealed_triplet_hu
 		else:
 			hu += config.exposed_sequence_hu if exposed else config.sequence_hu
@@ -80,17 +83,39 @@ func scored_group(kind: String, tiles: Array, exposed: bool) -> Dictionary:
 	return {"type": kind, "tiles": tiles, "exposed": exposed, "hu": group_hu(kind, tiles, exposed), "jing_hu": jing_hu(tiles, exposed)}
 
 
-## 对局落牌与策略试算使用同一份明组构造逻辑。
-static func meld_from_action(action: Dictionary) -> Dictionary:
-	var tiles: Array = action.pair + [action.tile]
-	tiles.sort()
-	return {"type": MELD_PENG if action.type == "peng" else MELD_SEQ, "tiles": tiles}
+## 接杠取手中三张，暗杠取四张，补杠仅取一张。
+static func meld_cost(action: Dictionary) -> Array:
+	if action.type != MELD_GANG:
+		return action.pair
+	var t: int = action.tile
+	match action.mode:
+		"added": return [t]
+		"concealed": return [t, t, t, t]
+		_: return [t, t, t]
+
+
+## 引擎、策略和牌桌预览共用同一落牌逻辑。补杠原位替换明克，不重复占组或计分。
+static func apply_meld(action: Dictionary, hand: Array, melds: Array) -> void:
+	var cost := meld_cost(action)
+	for tile in cost:
+		hand.erase(tile)
+	var t: int = action.tile
+	if action.type == MELD_GANG:
+		var gang := {"type": MELD_GANG, "tiles": [t, t, t, t], "exposed": action.mode != "concealed"}
+		if action.mode == "added":
+			melds[action.index] = gang
+		else:
+			melds.append(gang)
+	else:
+		var tiles := cost + [t]
+		tiles.sort()
+		melds.append({"type": MELD_PENG if action.type == "peng" else MELD_SEQ, "tiles": tiles})
 
 
 func meld_hu(melds: Array) -> float:
 	var hu := 0.0
 	for m in melds:
-		hu += group_hu(m.type, m.tiles, true)
+		hu += group_hu(m.type, m.tiles, m.get("exposed", true))
 	return hu
 
 
@@ -102,7 +127,7 @@ static func round_counts(hand: Array) -> Array[Vector3i]:
 	return counts
 
 
-## 明组先占用组数；余下各轮必须精确用完所有牌，枚举拆法并选胡息最高者。
+## 每个已宣告的杠也只占一组，第四张由补摸平衡；余下各轮必须精确用完所有牌，枚举拆法并选胡息最高者。
 func find_wins(hand: Array, melds: Array, min_hu: int) -> Variant:
 	if melds.size() > config.win_groups or hand.size() + 3 * melds.size() != config.win_tile_count():
 		return null
@@ -126,7 +151,7 @@ func _solve(counts: Array[Vector3i], melds: Array, min_hu: int) -> Variant:
 			used[round_of(t)][t % 3] += 1
 			if used[round_of(t)][t % 3] > config.copies_per_tile:
 				return null
-		var group := scored_group(m.type, m.tiles, true)
+		var group := scored_group(m.type, m.tiles, m.get("exposed", true))
 		groups.append(group)
 		fixed_hu += group.hu
 	var best := {}

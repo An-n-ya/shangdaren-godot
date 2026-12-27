@@ -78,6 +78,26 @@ func _initialize() -> void:
 	view._reduced_motion = true
 	await process_frame
 	await process_frame
+	var still: Transform3D = desk._titles[1].transform
+	await process_frame
+	await process_frame
+	check(still.is_equal_approx(desk._titles[1].transform), "减少动画时封面题字保持静止")
+	var period: float = desk.TITLE_BREATH_PERIOD
+	var total: int = view._full_deck()
+	var floats := true
+	var settles := true
+	for i in 3:
+		var high: Transform3D = desk.title_pose(i, 0.0, total, period * 0.25)
+		var low: Transform3D = desk.title_pose(i, 0.0, total, period * 0.75)
+		var shift: Vector3 = desk.eye.basis.inverse() * (high.origin - low.origin)
+		var depth: float = -(desk.eye.transform.affine_inverse() * high.origin).z
+		var rise_px: float = shift.y * desk.FOCAL / depth
+		floats = floats and rise_px > 2.0 and rise_px < 7.0 and absf(shift.z) < 0.0001
+		floats = floats and high.is_equal_approx(desk.title_pose(i, 0.0, total, period * 1.25))
+		var closed: Transform3D = desk.title_pose(i, 0.38, total, period * 0.25)
+		settles = settles and closed.is_equal_approx(desk.title_pose(i, 0.38, total, period * 0.75))
+	check(floats, "三张题字牌轻微起伏、不推近，完整周期后回到原位")
+	check(settles, "从起伏的不同位置收牌，翻扣前回到同一轨迹")
 	view._start_opening()
 	await process_frame
 	await process_frame

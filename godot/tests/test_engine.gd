@@ -19,6 +19,7 @@ func _initialize() -> void:
 	seed(20261226)
 	_check_actions()
 	_check_priorities()
+	_check_gangs()
 	# 第一帧之前，在不挂载节点的情况下跑完两套配置。
 	var replay := _simulate(Rules.DEFAULT, Strategy.Level.V2)
 	_simulate(preload("res://rulesets/legacy.tres"), Strategy.Level.V1)
@@ -105,6 +106,75 @@ func _check_priorities() -> void:
 	_check(engine.result.winner_seat == 0 and copy.result.winner_seat == 1, "双响时本家优先，本家过牌则另一家接胡")
 
 
+func _check_gangs() -> void:
+	var config: RuleSet = Rules.DEFAULT.duplicate(true)
+	config.dealer_min_hu = 13
+	var engine := RoundEngine.new(Rules.new(config))
+	engine.phase = Phase.CLAIM
+	engine.current_seat = 1
+	engine.river.assign([8, 3])
+	engine.river_seats.assign([0, 1])
+	var rest := [6, 6, 6, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 23]
+	engine.hands[0] = [3, 3, 3] + rest
+	engine.hands[2] = [4, 5, 7]
+	var gang := {"seat": 0, "type": "gang", "mode": "open", "tile": 3}
+	var chi := {"seat": 2, "type": "chi", "tile": 3, "pair": [4, 5]}
+	_check(gang not in engine.legal_actions(0) and engine.step([gang, chi]).is_empty(),
+		"牌墙空时不能杠，非法操作不取走弃牌")
+	engine.wall_tiles = [23]
+	_check(gang in engine.legal_actions(0) and "peng" in SdrGame.claim_options(engine.legal_actions(0)),
+		"三张同字可接任一家第四张，仍可选择碰")
+	var ai := Strategy.new(engine.rules)
+	for level in [Strategy.Level.V1, Strategy.Level.V2]:
+		_check(ai.decide(engine.decision_for(0), level) == gang, "V%d 选择杠以达到起胡线" % (level + 1))
+	var copy = engine.fork()
+	copy.hands[2] = WAITING + [23]
+	copy.hands[2].erase(3)
+	var hu := {"seat": 2, "type": "hu", "tile": 3}
+	_check(gang not in copy.legal_actions(0, [hu]) and copy.step([gang, hu]).kind == "finished"
+		and copy.result.winner_seat == 2 and copy.river == [8, 3], "接胡优先于杠")
+	var event := engine.step([chi, gang])
+	_check(event.kind == "gang" and engine.phase == Phase.DRAW and engine.current_seat == 0
+		and engine.river == [8] and engine.river_seats == [0] and engine.hands[0] == rest
+		and engine.melds[0][0].tiles == [3, 3, 3, 3] and engine.unseen_counts(2)[3] == 0,
+		"杠优先于吃，只取一张弃牌，四张全部计入已见")
+	_check(engine.rules.analyze(rest, engine.melds[0]).hu == 13 and engine.step().tile == 23
+		and engine.win_for(0).hu == 13, "杠计 4 胡，补摸后凑齐六组一对")
+	engine.step([{"type": "self", "seat": 0}])
+	_check(engine.result.self_draw and engine.result.win.groups.size() == 6 and engine.result.hu == 13,
+		"杠上自摸以实际胡息结算")
+
+	engine = RoundEngine.new(Rules.new())
+	engine.phase = Phase.TURN
+	engine.wall_tiles = [8, 6]
+	engine.hands[0] = [0, 0, 0, 0, 6, 6, 6, 7]
+	var dark := {"type": "gang", "seat": 0, "tile": 0, "mode": "concealed"}
+	_check(engine.step([dark]).kind == "gang" and engine.rules.meld_hu(engine.melds[0]) == 12
+		and engine.river.is_empty(), "暗杠上计基础 4 胡和四张暗精，牌河不变")
+	engine.step()
+	_check(engine.legal_actions(0).front().type == "gang" and engine.step([engine.legal_actions(0).front()]).tile == 6
+		and engine.step().tile == 8 and engine.hands[0] == [7, 8], "补牌后可连杠，每杠只补摸一张")
+
+	engine = RoundEngine.new(Rules.new())
+	engine.phase = Phase.TURN
+	engine.wall_tiles = [23]
+	engine.hands[0] = [0, 9]
+	engine.melds[0] = [{"type": "peng", "tiles": [0, 0, 0]}, {"type": "seq", "tiles": [3, 4, 5]}]
+	var added := {"type": "gang", "seat": 0, "tile": 0, "mode": "added", "index": 0}
+	var forged := added.duplicate()
+	forged.index = 1
+	_check(engine.step([forged]).is_empty() and engine.step([added]).index == 0
+		and engine.hands[0] == [9] and engine.melds[0].size() == 2 and engine.melds[0][1].type == "seq"
+		and engine.rules.meld_hu(engine.melds[0]) == 8, "补杠只替换对应明克，明精另计，原克不重复得分")
+	config.allow_gang = false
+	engine = RoundEngine.new(Rules.new(config))
+	engine.phase = Phase.TURN
+	engine.hands[0] = [0, 0, 0, 0]
+	engine.wall_tiles = [8]
+	_check(dark not in engine.legal_actions(0) and "gang" not in SdrGame.claim_options(engine.claim_actions(0, 0, 1)),
+		"规则可统一关闭杠")
+
+
 func _conserved(engine: RoundEngine) -> bool:
 	var counts := engine.unseen_counts(0)
 	for t in engine.wall_tiles + engine.hands[1] + engine.hands[2]:
@@ -150,7 +220,11 @@ func _check_controller(replay: Dictionary) -> void:
 		elif game.can_self_hu:
 			game.declare_self_hu()
 		elif game.my_turn:
-			game.request_discard(game.hands[0].find(game._ai_action(0).tile))
+			var action := game._ai_action(0)
+			if action.type == "gang":
+				game.declare_gang(action)
+			else:
+				game.request_discard(game.hands[0].find(action.tile))
 		await process_frame
 	var other: RoundEngine = replay.engine
 	_check(observed == replay.events and game.result != null, "同一初始牌序，控制器和纯引擎逐步事件一致")

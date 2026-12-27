@@ -12,6 +12,7 @@ signal deal_made(seat: int, tile: int)
 
 const RoundEngine := preload("res://scripts/round_engine.gd")
 const Phase := RoundEngine.Phase
+const Room := preload("res://scripts/room.gd")
 const Strategy := preload("res://scripts/strategy.gd")
 
 const TURN_TIME := 20.0
@@ -31,8 +32,8 @@ var sleep_scale := 1.0
 var ai_level := Strategy.Level.V2
 var rules: Rules
 var _strategy: Strategy
-var names := ["洋洋", "未央", "阿杰"]
-var ids := ["603331", "402585", "318702"]
+var names := Room.NAMES.duplicate()
+var ids := Room.IDS.duplicate()
 var engine: RoundEngine
 var hands: Array:
 	get: return engine.hands
@@ -59,6 +60,7 @@ var turn_remaining := 0.0
 var claim_remaining := 0.0
 var my_turn := false
 var can_self_hu := false
+var turn_gangs := {}  # 同一回合可能有多个可杠的字。
 var running := false
 var dealing := false
 
@@ -111,6 +113,7 @@ func start(deck: Array = []) -> void:
 	claim_remaining = 0.0
 	my_turn = false
 	can_self_hu = false
+	turn_gangs.clear()
 	_turn_ticking = false
 	_claim_ticking = false
 	dealing = true
@@ -157,6 +160,7 @@ func stop_to_ready() -> void:
 	_claim_ticking = false
 	my_turn = false
 	can_self_hu = false
+	turn_gangs.clear()
 	dealing = false
 	pending_claim = null
 	result = null
@@ -204,6 +208,11 @@ func _emit_discard(index: int) -> void:
 	turn_choice.emit({"type": "discard", "tile": tile})
 
 
+func declare_gang(action: Dictionary) -> void:
+	if my_turn and turn_gangs.find_key(action) != null:
+		turn_choice.emit(action)
+
+
 func declare_self_hu() -> void:
 	if can_self_hu and pending_claim == null:
 		can_self_hu = false
@@ -240,11 +249,15 @@ func hint_text() -> String:
 		var actions := PackedStringArray()
 		if "hu" in w.options:
 			actions.append("胡")
+		if "gang" in w.options:
+			actions.append("杠")
 		if "peng" in w.options:
 			actions.append("碰")
 		if "chi" in w.options:
 			actions.append("吃")
 		return "%s打出「%s」  可%s" % [names[w.from], Rules.char_of(w.tile), "、".join(actions)]
+	if not turn_gangs.is_empty():
+		return "可自摸或杠" if can_self_hu else "可杠，也可直接出牌"
 	if can_self_hu:
 		return "可自摸胡牌"
 	if my_turn:
@@ -254,10 +267,13 @@ func hint_text() -> String:
 	return ""
 
 
-func _await_turn(allow_hu: bool) -> Dictionary:
+func _await_turn(allow_hu: bool, options: Array) -> Dictionary:
 	var rid := _run_id
 	my_turn = true
 	can_self_hu = allow_hu
+	for action in options:
+		if action.type == "gang":
+			turn_gangs["gang_%s_%d" % [action.mode, action.tile]] = action
 	turn_remaining = TURN_TIME
 	_turn_ticking = true
 	changed.emit()
@@ -267,6 +283,7 @@ func _await_turn(allow_hu: bool) -> Dictionary:
 	_turn_ticking = false
 	my_turn = false
 	can_self_hu = false
+	turn_gangs.clear()
 	changed.emit()
 	return val
 
@@ -300,7 +317,7 @@ func _player_action(options: Array, rid: int) -> Dictionary:
 		choice = {"type": kind}
 	else:
 		var self_hu := options.any(func(action): return action.type == "self")
-		choice = await _await_turn(self_hu)
+		choice = await _await_turn(self_hu, options)
 		if rid != _run_id:
 			return {}
 		if choice.type == "timeout":
@@ -309,6 +326,8 @@ func _player_action(options: Array, rid: int) -> Dictionary:
 			# 自摸提示超时沿用自动弃牌，先过胡再由策略选牌。
 			_auto_discard = true
 			choice = {"type": "pass"}
+		if choice.type == "gang":
+			return choice if choice in options else {}
 	for action in options:
 		if action.type == choice.type and (choice.type != "discard" or action.tile == choice.tile):
 			return action
@@ -329,7 +348,7 @@ func _present(event: Dictionary) -> void:
 			result = engine.result.duplicate(true)
 			result.winner_name = "" if result.draw else names[result.winner_seat]
 			result_seq += 1
-		"draw", "discard", "chi", "peng":
+		"draw", "discard", "chi", "peng", "gang":
 			_focus_seq += 1
 			focus = event.duplicate()
 			focus.seq = _focus_seq
@@ -348,7 +367,7 @@ func _duration(event: Dictionary) -> float:
 			return DRAW_FLIGHT + 0.04 if event.seat == ME else AI_THINK
 		"discard":
 			return (DISCARD_FLIGHT if event.seat == ME else AI_DISCARD_FLIGHT) + DISCARD_HOLD
-		"chi", "peng":
+		"chi", "peng", "gang":
 			return 0.42 if event.seat == ME else 0.52
 	return 0.0
 

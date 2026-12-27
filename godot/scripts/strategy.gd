@@ -154,7 +154,7 @@ func search(hand: Array, melds: Array, unseen: Array, threshold: int,
 	return best
 
 
-## 只在引擎提供的动作中选择。模拟吃碰时两张手牌转为明牌，未见数不变。
+## 只在引擎提供的动作中选择。杠后等补摸，与过牌或弃牌后的状态比较，未见数不变。
 func decide(view: Dictionary, level := Level.V2) -> Dictionary:
 	var options: Array = view.get("actions", [])
 	if options.is_empty():
@@ -171,19 +171,17 @@ func decide(view: Dictionary, level := Level.V2) -> Dictionary:
 				discards[action.tile] = action
 			"pass":
 				choice = action
-	if not discards.is_empty():
-		var plan := search(view.hand, view.melds, view.unseen, view.threshold, level, true, discards.keys())
-		return discards[plan.tile]
-
-	var best := search(view.hand, view.melds, view.unseen, view.threshold, level, false)
+	var discard := not discards.is_empty()
+	var best := search(view.hand, view.melds, view.unseen, view.threshold, level, discard, discards.keys())
+	if discard:
+		choice = discards[best.tile]
 	for action in options:
-		if action.type == "pass":
+		if action.type not in ["chi", "peng", "gang"]:
 			continue
 		var remaining: Array = view.hand.duplicate()
-		for t in action.pair:
-			remaining.erase(t)
-		var score := search(remaining, view.melds + [Rules.meld_from_action(action)],
-				view.unseen, view.threshold, level)
+		var groups: Array = view.melds.duplicate()
+		Rules.apply_meld(action, remaining, groups)
+		var score := search(remaining, groups, view.unseen, view.threshold, level, action.type != "gang")
 		if not score.is_empty() and _better(score, best, level):
 			best = score
 			choice = action
