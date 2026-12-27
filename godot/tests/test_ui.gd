@@ -864,7 +864,7 @@ func _check_p1(v) -> void:
 	await _frames(2)
 	_check(v.game.result.fan == 0 and v._hot.size() == 4, "流局展示零分，含返回房间的四个结算入口可用")
 	v._demo_base()
-	var hand := [0, 0, 0, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 23, 23]
+	var hand := [0, 0, 0, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 22, 23]
 	v.game.engine.rules = Rules.new(Rules.DEFAULT, 4)
 	v.game.hands[Rules.OPP] = hand.slice(0, -1)
 	v.game.engine.phase = SdrGame.Phase.CLAIM
@@ -873,6 +873,7 @@ func _check_p1(v) -> void:
 		{"type": "pass", "seat": 2, "tile": hand.back()}]))
 	await _frames(2)
 	_check_bill(v, Rules.OPP)
+	_check(v._score_columns.back().get("winning") == 1 and v._score_columns.back().tiles == [22, 23], "接胡补寿，结算标记禄寿中的寿")
 	_check(v.game.result.fan == -16 and v.game.result.threshold == 12, "闲家接胡的负分和起胡线正确")
 	var summary: String = v._share_text()
 	_check("我的得分 -4 根" in summary and "上上上 +3 根" in summary and "孔乙己 +1 根" in summary and "折 16 胡" in summary and "翻精「乙」" in summary, "分享文本默认以根展示且计分一致")

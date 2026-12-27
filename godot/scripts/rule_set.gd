@@ -5,6 +5,7 @@ extends Resource
 @export_group("牌型")
 @export_range(1, 8, 1, "or_greater") var win_groups := 6
 @export_range(0, 4, 1, "or_greater") var win_pairs := 1
+@export var allow_mixed_pairs := false
 @export_range(1, 8) var copies_per_tile := 4
 @export_range(1, 99, 1, "or_greater") var games_per_room := 6
 
@@ -13,7 +14,7 @@ extends Resource
 @export_range(0, 99, 1, "or_greater") var player_min_hu := 12
 
 @export_group("计分")
-## 轮号从 0 起，依次为上大人、孔乙己、化三千、七十士、尔小生、八九子、佳作仁、可知礼。
+## 轮号从 0 起，依次为上大人、孔乙己、化三千、七十士、尔小生、八九子、佳作仁、福禄寿。
 ## 句、克、杠基础分适用的轮号；精牌加分独立于基础分。
 @export var scoring_rounds: Array[int] = [0, 1, 2, 3, 4, 5, 6, 7]
 @export_range(0.0, 99.0, 0.5, "or_greater") var sequence_hu := 1.5

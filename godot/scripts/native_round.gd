@@ -39,6 +39,9 @@ func rule_signature() -> PackedInt32Array:
 	for hu in [c.sequence_hu, c.concealed_triplet_hu, c.exposed_sequence_hu, c.exposed_triplet_hu,
 			c.gang_hu, c.concealed_jing_hu, c.exposed_gang_hu if c.flip_jing else c.exposed_jing_hu]:
 		signature.append(roundi(hu * 2))
+	# 原生预设只在翻精玩法中允许同句异字。自定义组合交给脚本引擎。
+	if c.allow_mixed_pairs != c.flip_jing:
+		signature.append(int(c.allow_mixed_pairs))
 	return signature
 
 

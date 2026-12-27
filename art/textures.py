@@ -8,7 +8,7 @@ assets = Path(__file__).resolve().parents[1] / 'godot/assets'
 out = assets / 'desk'
 out.mkdir(exist_ok=True)
 rng = np.random.default_rng(205)
-chars = '上大人孔乙己化三千七十士尔小生八九子佳作仁可知礼'
+chars = '上大人孔乙己化三千七十士尔小生八九子佳作仁福禄寿'
 
 
 def noise(w, h, sx=1, sy=1):

@@ -159,7 +159,7 @@ func night_and_portraits() -> void:
 func claims() -> void:
 	for values in [Vector3i.ZERO, Vector3i(60, 80, 90)]:
 		v._grip.values = values
-		fixture("上大孔乙七十尔小生八八九子佳作礼", ["化三千"])
+		fixture("上大孔乙七十尔小生八八九子佳作寿", ["化三千"])
 		var before: Array = v.game.hands[0].duplicate()
 		var options := SdrGame.claim_options(v.game.engine.claim_actions(0, 15, 2))
 		v.game._await_claim(15, 2, options)
@@ -196,7 +196,7 @@ func claims() -> void:
 func gangs() -> void:
 	for values in [Vector3i.ZERO, Vector3i(60, 80, 90)]:
 		v._grip.values = values
-		fixture("孔孔孔化化化七十士尔小生八九子上大人礼")
+		fixture("孔孔孔化化化七十士尔小生八九子上大人寿")
 		v.game.engine.river_seats.clear()
 		v.game.engine.current_seat = 2
 		v.game.hands[2] = [3]
@@ -220,7 +220,7 @@ func gangs() -> void:
 				break
 			await process_frame
 		check(v.game.can_self_hu and v.game.drawn_tile == 23 and v.game.wall == 0
-			and v._desk._used == 21, "杠后补摸礼可自摸，显示全部 21 张")
+			and v._desk._used == 21, "杠后补摸寿可自摸，显示全部 21 张")
 		v.game.declare_self_hu()
 		await frames()
 		v._skip_score()
@@ -255,7 +255,7 @@ func marked_tiles() -> Array:
 
 func waits() -> void:
 	for low in [false, true]:
-		var hand := "上大人尔小生八子佳礼礼" if low else "上大人孔乙己七七七尔小生八子佳礼礼"
+		var hand := "上大人尔小生八子佳寿寿" if low else "上大人孔乙己七七七尔小生八子佳寿寿"
 		fixture(hand, ["化三千", "孔乙己", "七十士"] if low else ["化三千"])
 		v.game.river.assign([16, 16])
 		v.game.my_turn = true
@@ -266,22 +266,23 @@ func waits() -> void:
 		check(v._match_tile == 18, "悬停命中佳")
 		var report: Dictionary = v._hints.waits(v.game, 18)
 		if low:
-			check(report.live.is_empty() and report.short[0].hu == 8 and "还差 1 根" in v._turn_hint(), "三明句来九不足 3 根（12 胡）")
+			check(report.live.size() == 1 and report.live[0].tile == 23 and report.live[0].hu == 12
+				and report.short[0].hu == 8, "三明句来九不足 12 胡，来寿成克可胡")
 		else:
-			check(report.live.size() == 1 and report.live[0] == {"tile": 16, "hu": 12.0, "count": 2, "self_only": true}
-				and "自摸听「九」" in v._turn_hint() and "未见 2 张" in v._turn_hint(), "拟打佳后听九，未见数含对手暗手")
+			check(report.live.size() == 2 and report.live[0] == {"tile": 16, "hu": 12.0, "count": 2, "self_only": true}
+				and "九（自摸） ×2" in v._turn_hint() and "寿 ×2" in v._turn_hint(), "拟打佳后听九或寿，未见数含对手暗手")
 		var hint: String = v._turn_hint()
 		v.game.hands[1] = [16, 16]
 		v._hints.reset()
 		check(v._turn_hint() == hint, "对手暗牌变化不影响提示")
-		v.game.river.append_array([16, 16])
+		v.game.river.append_array([16, 16, 23, 23])
 		v._hints.reset()
-		check("全部见过" in v._turn_hint() and v._hints.waits(v.game, 18).live.is_empty(), "已见四张九不提示活听")
+		check("全部见过" in v._turn_hint() and v._hints.waits(v.game, 18).live.is_empty(), "九和寿全部见过后不提示活听")
 		v._assist = false
 		await frames()
 		check(v._match_tile == -1 and v._turn_hint() == v.game.hint_text(), "关闭辅助不再标记或试算选牌")
 		v._assist = true
-	fixture("上大人尔小生八九子礼礼", ["化三千", "孔乙己", "七十士"])
+	fixture("上大人尔小生八九子寿寿", ["化三千", "孔乙己", "七十士"])
 	v.game.my_turn = true
 	await frames()
 	check("牌型已齐" in v._turn_hint() and "还差 1 根" in v._turn_hint(), "摸到九仍未达门槛时以根提示差额")
@@ -291,7 +292,7 @@ func waits() -> void:
 
 
 func movement() -> void:
-	fixture("上大孔乙七十尔小生八八九子佳作礼", ["化三千"])
+	fixture("上大孔乙七十尔小生八八九子佳作寿", ["化三千"])
 	v.game.my_turn = true
 	await frames()
 	var src: Vector2 = v._hand_slots[0].rect.get_center()
@@ -336,7 +337,7 @@ func discard_sounds() -> void:
 func scoring() -> void:
 	for reduce in [false, true]:
 		v._reduced_motion = reduce
-		fixture("上大人孔乙己七七七尔小生八九子礼礼", ["化三千"])
+		fixture("上大人孔乙己七七七尔小生八九子寿寿", ["化三千"])
 		v.game.focus = {"kind": "draw", "tile": 16, "seat": 0, "seq": 348}
 		v.game._present(v.game.engine.step([{"seat": 0, "type": "self"}]))
 		await frames()

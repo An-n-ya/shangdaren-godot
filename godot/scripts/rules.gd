@@ -4,8 +4,8 @@ extends RefCounted
 const DEFAULT := preload("res://rulesets/enshi.tres")
 const PatternCatalog := preload("res://scripts/pattern_catalog.gd")
 
-const CHARS := "上大人孔乙己化三千七十士尔小生八九子佳作仁可知礼"
-const ROUND_NAMES := ["上大人", "孔乙己", "化三千", "七十士", "尔小生", "八九子", "佳作仁", "可知礼"]
+const CHARS := "上大人孔乙己化三千七十士尔小生八九子佳作仁福禄寿"
+const ROUND_NAMES := ["上大人", "孔乙己", "化三千", "七十士", "尔小生", "八九子", "佳作仁", "福禄寿"]
 const ROUNDS := 8
 const ME := 0
 const OPP := 1
@@ -50,8 +50,10 @@ func _init(source: RuleSet = DEFAULT, flipped := -1) -> void:
 		var atoms := [scored_group(MELD_SEQ, [base, base + 1, base + 2], false)]
 		for t in range(base, base + 3):
 			atoms.append(scored_group(MELD_PENG, [t, t, t], false))
-			var jing := jing_hu([t, t], false)
-			atoms.append({"type": "pair", "tiles": [t, t], "hu": jing, "jing_hu": jing})
+			for other in range(t, base + 3 if config.allow_mixed_pairs else t + 1):
+				var tiles := [t, other]
+				var jing := jing_hu(tiles, false)
+				atoms.append({"type": "pair", "tiles": tiles, "hu": jing, "jing_hu": jing})
 		catalogs.append(PatternCatalog.new(config, atoms))
 
 

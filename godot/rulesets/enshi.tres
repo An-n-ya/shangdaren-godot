@@ -6,6 +6,7 @@
 script = ExtResource("1")
 win_groups = 6
 win_pairs = 1
+allow_mixed_pairs = true
 copies_per_tile = 4
 games_per_room = 6
 dealer_min_hu = 12

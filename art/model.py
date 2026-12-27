@@ -148,7 +148,7 @@ links.new(mapping.outputs['Vector'],tex.inputs['Vector'])
 card.data.materials[0] = front
 card.material_slots[0].link = 'OBJECT'
 prints = []
-for n,ch in enumerate('上大人孔乙己化三千七十士尔小生八九子佳作仁可知礼'):
+for n,ch in enumerate('上大人孔乙己化三千七十士尔小生八九子佳作仁福禄寿'):
     m = front.copy()
     m.name = ch
     m.use_fake_user = True

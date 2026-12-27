@@ -52,7 +52,7 @@ func _check_scoring() -> void:
 	_check("hu" not in SdrGame.claim_options(game.engine.claim_actions(Rules.ME, 23, Rules.OPP)), "玩家选项遵循本桌起胡线")
 	var waiting := [0, 0, 0, 1, 1, 1, 2, 2, 2, 9, 10, 11, 12, 13, 14, 15, 16, 17, 23]
 	_check(game.rules.analyze(waiting, []).hu == 31.5 and game.rules.analyze(waiting + [23], []).hu == 31.5,
-			"上大人三克听礼，补对子前后均显示 31.5 胡")
+			"上大人三克听寿，补对子前后均显示 31.5 胡")
 	game.free()
 
 	cfg = RuleSet.new()

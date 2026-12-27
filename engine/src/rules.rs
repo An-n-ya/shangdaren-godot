@@ -9,6 +9,7 @@ pub(crate) struct Pattern {
 }
 pub struct Rules {
     pub(crate) pairs: u8,
+    mixed_pairs: bool,
     pub(crate) min: [u16; 3],
     pub(crate) gang: bool,
     pub(crate) flip_jing: bool,
@@ -70,6 +71,7 @@ impl Rules {
         let mut r = Self {
             flip_jing,
             pairs: num("win_pairs") as u8,
+            mixed_pairs: get("allow_mixed_pairs") == Some("true"),
             min: [dealer, player, player],
             gang: get("allow_gang") == Some("true"),
             score: list("scoring_rounds"),
@@ -119,15 +121,30 @@ impl Rules {
     fn extend(&mut self, r: usize, row: usize, jing: Option<usize>, start: usize, p: Pattern) {
         self.patterns[r].push(p);
         self.exact[r][index(&p.target)].push(p);
-        for i in start..7 {
+        let atom_count = if self.mixed_pairs { 10 } else { 7 };
+        for i in start..atom_count {
             let mut q = p;
-            let pair = i != 0 && i % 2 == 0;
+            let pair = i >= 7 || (i != 0 && i % 2 == 0);
             if pair {
                 q.pairs += 1;
             } else {
                 q.groups += 1;
             }
             if q.pairs > self.pairs || q.groups > 6 {
+                continue;
+            }
+            // The last three atoms take two distinct tiles from the same row.
+            if i >= 7 {
+                for offset in 0..3 {
+                    if offset != i - 7 {
+                        q.target[offset] += 1;
+                        q.claim_mask |= 1 << offset;
+                        q.hu += self.group(row * 3 + offset, false, 1, false, jing);
+                    }
+                }
+                if q.target.iter().all(|&x| x <= 4) {
+                    self.extend(r, row, jing, i, q);
+                }
                 continue;
             }
             let n = if pair { 2 } else { 3 };
@@ -167,7 +184,7 @@ impl Rules {
                 return self.values[6];
             }
         }
-        let base = if n == 2 || !self.score[row] {
+        let base = if n <= 2 || !self.score[row] {
             0
         } else if n == 4 {
             self.values[4]

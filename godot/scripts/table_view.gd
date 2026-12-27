@@ -1821,11 +1821,14 @@ func _rules_text() -> String:
 		"牌张：%d 字「%s」各 %d 张，共 %d 张。" % [Rules.CHARS.length(), Rules.CHARS, cfg.copies_per_tile, Rules.CHARS.length() * cfg.copies_per_tile],
 		"对局：庄家持 %d 张先出牌，两位闲家各持 %d 张。轮流摸一张、打一张。" % [n, n - 1],
 	])
+	var ending := "%d 个对子" % cfg.win_pairs
+	if cfg.allow_mixed_pairs:
+		ending = "一对或同句两个不同字" if cfg.win_pairs == 1 else "%d 组两张牌（对子或同句异字）" % cfg.win_pairs
 	if cfg.flip_jing:
 		var conv := "1 根 = 4 胡" if _use_roots else "4 胡折 1 根"
 		lines.append_array([
-			"胡牌：%d 组加 %d 个对子。句、克、抛各算一组。接胡只能补克或对子。" % [cfg.win_groups, cfg.win_pairs],
-			"普通句和对子 0 %s。普通明克 %s，暗克 %s，接胡补克按暗克算。" % [_unit_name(), _qty_text(cfg.exposed_triplet_hu), _qty_text(cfg.concealed_triplet_hu)],
+			"胡牌：%d 组加%s。句、克、抛各算一组。接胡可补克或%s。" % [cfg.win_groups, ending, "收尾两张" if cfg.allow_mixed_pairs else "对子"],
+			"普通句和收尾两张 0 %s。普通明克 %s，暗克 %s，接胡补克按暗克算。" % [_unit_name(), _qty_text(cfg.exposed_triplet_hu), _qty_text(cfg.concealed_triplet_hu)],
 			"每局翻一个字作精。上每张 %s，精每张 %s。翻上每张 %s。同字组只算一次。" % [_qty_text(4.0), _qty_text(cfg.concealed_jing_hu), _qty_text(4.0 + cfg.concealed_jing_hu)],
 			"庄家至少 %s，闲家至少 %s。%s，三大、三人明暗均 %s。" % [_qty_text(game.threshold(0)), _qty_text(game.threshold(1)), conv, _qty_text(4.0)],
 			"不吃，句子靠自摸。可碰任一家，碰后出一张，碰过的牌不能补抛。",
@@ -1839,7 +1842,7 @@ func _rules_text() -> String:
 		var priority := "胡 > 杠 > 碰 > 吃" if cfg.allow_gang else "胡 > 碰 > 吃"
 		var unit_note := "1 根 = 4 胡。" if _use_roots else "胡息即结算总分。"
 		lines.append_array([
-			"胡牌：%d 组加 %d 个对子。原句为同轮三字，克为同字三张。吃碰也算组。" % [cfg.win_groups, cfg.win_pairs],
+			"胡牌：%d 组加 %s。原句为同轮三字，克为同字三张。吃碰也算组。" % [cfg.win_groups, ending],
 			"%s：暗句 %s，明句 %s，暗克 %s，明克 %s。" % ["计分" if _use_roots else "胡息", _score_text(cfg.sequence_hu), _score_text(cfg.exposed_sequence_hu), _score_text(cfg.concealed_triplet_hu), _score_text(cfg.exposed_triplet_hu)],
 			"精牌：%s 每张明 %s、暗 %s，与牌组分相加。" % ["、".join(cfg.jing_rounds.map(func(r): return Rules.ROUND_NAMES[r])), _qty_text(cfg.exposed_jing_hu), _qty_text(cfg.concealed_jing_hu)] if not cfg.jing_rounds.is_empty() else "仅标记的荤轮计句克分；对子不计分。",
 			"起胡：庄家至少 %s，闲家至少 %s。%s" % [_qty_text(game.threshold(Rules.ME)), _qty_text(game.threshold(Rules.OPP)), unit_note],
@@ -1928,7 +1931,7 @@ func _start_score() -> void:
 			_winning_tile = game.focus.tile
 		# 胡牌可同时出现在多个组里。只标一张暗手里的牌，绝不标到已亮出的明组。
 		for col in _score_columns:
-			if not res.self_draw and game.rules.config.flip_jing and col.tiles[0] != col.tiles[1]:
+			if not res.self_draw and game.rules.config.flip_jing and col.tiles.size() == 3 and col.tiles[0] != col.tiles[1]:
 				continue
 			if not col.exposed and _winning_tile in col.tiles:
 				col.winning = col.tiles.find(_winning_tile)
@@ -1988,7 +1991,9 @@ func _draw_winning_hand() -> void:
 			var winning: bool = j == col.get("winning", -1)
 			var y := 374.0 - (tiles.size() - j - 1) * (54.0 if tiles.size() == 4 else 80.0) * unfold - lift
 			draw_long_card(Vector2(x, y), Vector2(width, 84), 0.0, tiles[j], lift / 32, winning, false, game.rules.is_jing(tiles[j]))
-		var kind := "对子" if tiles.size() == 2 else ("明句" if col.exposed else "暗句")
+		var kind := "明句" if col.exposed else "暗句"
+		if tiles.size() == 2:
+			kind = "对子" if tiles[0] == tiles[1] else "同句异字"
 		if tiles.size() == 4:
 			kind = ("明" if col.exposed else "暗") + _gang_name()
 		elif tiles.size() == 3 and tiles[0] == tiles[1]:

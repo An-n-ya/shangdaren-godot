@@ -23,7 +23,15 @@ func _initialize() -> void:
 	var previous := win_hand.slice(0, 15) + [23, 23]
 	_check(rules.find_wins(previous, [], rules.threshold(Rules.ME)) == null, "旧版 17 张五组一对即使达到起胡线也不能胡")
 	var bad_hand := [0, 0, 0, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 22, 23]
-	_check(rules.find_wins(bad_hand, [], rules.threshold(Rules.ME)) == null, "散牌不能胡")
+	var mixed = rules.find_wins(bad_hand, [], 12)
+	_check(mixed != null and mixed.pairs == [[22, 23]] and mixed.hu == 16, "六组加禄寿可自摸")
+	var six := win_hand.slice(0, 18)
+	for pair in [[21, 22], [21, 23], [22, 23]]:
+		for tile in pair:
+			_check(rules.find_wins(six + pair, [], 12, tile) != null, "同句异字可接胡补任一字")
+	_check(rules.find_wins(six + [20, 21], [], 12) == null, "跨句散牌不能胡")
+	_check(rules.find_wins(six + [3, 4], [], 12).hu == 20, "孔乙作收尾只计精字乙的 4 胡")
+	_check(rules.find_wins(six + [21, 22], [], 17) == null, "同句异字仍须达到起胡线")
 	_check_early_pairs()
 	_check_jing_scoring()
 	var a = rules.analyze(win_hand, [])
@@ -130,7 +138,7 @@ func _check_jing_scoring() -> void:
 	var mixed := [3, 3, 3, 3, 4, 5, 0, 0, 0, 9, 10, 11, 12, 13, 14, 15, 16, 17, 23, 23]
 	_check(rules.find_wins(mixed, [], 12, 3).hu == 20 and rules.find_wins(mixed, [], 12, 4) == null,
 		"同字既能补克又能补句时可以接胡补克，只有句的字不可接胡")
-	# 用户截图：明上大人、明七十士，暗七十士、生克、八对、九克、暗可知礼。
+	# 用户截图：明上大人、明七十士，暗七十士、生克、八对、九克、暗福禄寿。
 	var game := SdrGame.new()
 	game.melds[0] = [{"type": "seq", "tiles": [0, 1, 2]}, {"type": "seq", "tiles": [9, 10, 11]}]
 	game.hands[0] = [9, 10, 11, 14, 14, 14, 15, 15, 16, 16, 21, 22, 23]

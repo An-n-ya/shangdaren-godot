@@ -41,7 +41,8 @@ func _extend(config: RuleSet, atoms: Array, first: int, p: Pattern) -> void:
 		child.target = target
 		child.claim_mask = p.claim_mask
 		if atom.type != "seq":
-			child.claim_mask |= 1 << (atom.tiles[0] % 3)
+			for tile in atom.tiles:
+				child.claim_mask |= 1 << (tile % 3)
 		child.groups = p.groups
 		child.pairs = p.pairs
 		if pair:
