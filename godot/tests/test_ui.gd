@@ -22,6 +22,10 @@ func _initialize() -> void:
 	root.add_child(scene)
 	await _frames(3)
 	var v = scene
+	var music: AudioStreamPlayback = v._music.get_stream_playback()
+	var track: AudioStreamWAV = v._music.stream
+	_check(music != null and track.loop_mode == AudioStreamWAV.LOOP_FORWARD and track.loop_begin == 0
+		and absf(float(track.loop_end) / track.mix_rate - track.get_length()) < 0.001, "大厅音乐整曲循环")
 	_check_zones(v)
 	_check_title_cards(v)
 	_check_long_card(v)
@@ -48,6 +52,7 @@ func _initialize() -> void:
 		await process_frame
 	await _frames(2)
 	_check(v.screen == "table" and v.game.running, "匹配结束进入牌桌并开局")
+	_check(v._music.get_stream_playback() == music and not v._music.stream_paused, "进桌延续大厅音乐")
 	_check(v._scene_time > room_time and v._night._painting.region_enabled, "入桌后夜景继续，裁去桌下的江面")
 	_check(v._deal_active, "开局触发发牌动画")
 	var deadline: float = v._time + 10.0
@@ -87,6 +92,7 @@ func _initialize() -> void:
 	await _frames(2)
 	_check(v.screen == "room" and not v.game.running and not v._show_settings, "设置返回房间")
 	_check(not v._night._painting.region_enabled, "退出牌桌后重新展示完整江景")
+	_check(v._music.get_stream_playback() == music and not v._music.stream_paused, "退桌续播大厅音乐")
 
 	v._handle_tap(v.START_RECT.get_center())
 	await _frames(3)
@@ -143,6 +149,10 @@ func _initialize() -> void:
 	_check(v.game.result == null and v.game.running and v.game.game_no == 2, "下一局开始第 2 局")
 	_check(not v._show_counts and v.game.river.is_empty(), "下一局清空弃牌并保留隐藏选择")
 
+	_check(v._music.get_stream_playback() == music and not v._music.stream_paused, "下一局不重播音乐")
+	music = null
+	v._music.stop()
+	await create_timer(0.2).timeout
 	print("== UI 交互测试：", "全部通过" if fails == 0 else "失败 %d 项" % fails, " ==")
 	quit(0 if fails == 0 else 1)
 

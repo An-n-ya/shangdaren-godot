@@ -15,6 +15,15 @@ var _assist := true
 var _reduced_motion := false
 var _hints := preload("res://scripts/table_hints.gd").new()
 var _sounds := preload("res://scripts/table_sounds.gd").new()
+var _music := AudioStreamPlayer.new()
+var _music_enabled := true:
+	set(value):
+		_music_enabled = value
+		if _music.is_inside_tree():
+			if value and not _music.playing:
+				_music.play()
+			_music.stream_paused = not value
+
 var _hover_index := -1
 var _hover_action := ""
 var _action_press := ""
@@ -123,6 +132,7 @@ func _load_preferences() -> void:
 		_assist = config.get_value("table", "assist", true)
 		_reduced_motion = config.get_value("table", "reduce", false)
 		_sounds.enabled = config.get_value("table", "sound", true)
+		_music_enabled = config.get_value("table", "music", _sounds.enabled)
 		_vibrate = config.get_value("table", "vibrate", true)
 		_colorblind = config.get_value("table", "marks", false)
 		_grip.load_config(config)
@@ -143,6 +153,7 @@ func _save_preferences() -> void:
 	config.set_value("table", "assist", _assist)
 	config.set_value("table", "reduce", _reduced_motion)
 	config.set_value("table", "sound", _sounds.enabled)
+	config.set_value("table", "music", _music_enabled)
 	config.set_value("table", "vibrate", _vibrate)
 	config.set_value("table", "marks", _colorblind)
 	_grip.save_config(config)
@@ -160,6 +171,11 @@ func _ready() -> void:
 	var fixture := demo in ["discard", "peng", "claim", "draw", "selfhu", "stalemate", "result", "lose"]
 	game = SdrGame.new(RuleSet.new() if fixture else rule_set)
 	_load_preferences()
+	_music.stream = preload("res://assets/audio/qingjiang.wav")
+	_music.volume_db = -23.0
+	add_child(_music)
+	if _music_enabled:
+		_music.play()
 	add_child(_sounds)
 	add_child(game)
 	game.round_event.connect(_on_round_event)
@@ -1619,9 +1635,11 @@ func _draw_settings() -> void:
 	var v2 := SdrGame.Strategy.Level.V2
 	_setting_choice(AI_V1, "V1 进张", game.ai_level == v1, _set_strategy.bind(v1))
 	_setting_choice(AI_V2, "V2 收益", game.ai_level == v2, _set_strategy.bind(v2))
-	var b1 := Rect2(470, 392, 340, 46)
+	_row_toggle("背景音乐", 660, 415, _music_enabled, func():
+		_music_enabled = not _music_enabled)
+	var b1 := Rect2(452, 392, 194, 46)
 	rrect(b1, Color(1, 1, 1, 0.08), 23, Color(1, 1, 1, 0.32), 1)
-	txt_c("规则速查", 640, 421, 16, C_CREAM)
+	txt_c("规则速查", b1.get_center().x, 421, 16, C_CREAM)
 	_add_hot(b1, func():
 		_show_settings = false
 		_rules_from_settings = true

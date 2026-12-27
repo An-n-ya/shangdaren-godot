@@ -61,8 +61,16 @@ func _initialize() -> void:
 	await discard_sounds()
 	await scoring()
 	v.game.stop_to_ready()
+	v.screen = "table"
+	v._music_enabled = false
+	check(v._music.stream_paused, "局内关闭音乐时暂停播放")
+	v._music_enabled = true
+	v._music.seek(v._music.stream.get_length() - 0.1)
+	await create_timer(0.45).timeout
+	check(v._music.playing and v._music.get_playback_position() < 1.0, "牌局曲尾自动回到开头")
+	v._music.stop()
 	v.queue_free()
-	await frames()
+	await create_timer(0.2).timeout
 	print("== 牌桌反馈：", "全部通过" if not failures else "失败 %d 项" % failures, " ==")
 	quit(1 if failures else 0)
 
@@ -78,12 +86,19 @@ func preferences() -> void:
 		v._handle_tap(point)
 		await frames()
 	check(not v._sounds.enabled and not v._assist and v._reduced_motion and v._show_counts, "四项偏好可独立切换")
+	check(v._music.playing and not v._music.stream_paused, "关闭纸牌音效不打断背景音乐")
+	v._handle_tap(Vector2(800, 415))
+	await frames()
+	check(v._music.stream_paused, "背景音乐可单独暂停")
+	v._music_enabled = true
 	v._sounds.enabled = true
 	v._assist = true
 	v._reduced_motion = false
 	v._show_counts = false
 	v._load_preferences()
 	check(not v._sounds.enabled and not v._assist and v._reduced_motion and v._show_counts, "重载保留开关和牌表选择")
+	check(v._music.stream_paused, "重载保留背景音乐开关")
+	v._music_enabled = true
 	DirAccess.remove_absolute(path)
 	v._preferences_path = ""
 	v._show_settings = false
