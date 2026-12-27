@@ -31,12 +31,25 @@ func _initialize() -> void:
 		var expected := Vector2(slot.rect.get_center().x, slot.rect.position.y)
 		aligned = aligned and screen.distance_to(expected) < .01
 	check(aligned, "平铺长牌投影到原点击区域的上沿")
-	view._set_grip(true)
+	view._grip.values = Vector3i(85, 67, 92)
 	await process_frame
 	await process_frame
-	check(desk.visible and desk._used == 0 and desk._top.visible and desk._top.transform.is_equal_approx(desk.deck_pose(24)),
-		"切换扇形保留同一张桌和牌堆，不重复绘制手牌和弃牌")
-	view._set_grip(false)
+	check(desk.visible and desk._used == 43 and desk._top.visible and desk._top.transform.is_equal_approx(desk.deck_pose(24)),
+		"调整握法保留同一张桌和牌堆，明牌、手牌和弃牌均保留 3D 模型")
+	var prev_layer := -1
+	for i in view._hand_slots.size():
+		var slot: Dictionary = view._hand_slots[i]
+		var pose: Transform3D = desk._pool[desk._used - view._hand_slots.size() + i].transform
+		for x in [-1, 1]:
+			var corner: Vector3 = pose * Vector3(x * desk.WIDTH * .5, 0, -desk.LENGTH * .5)
+			var local: Vector3 = desk.eye.transform.affine_inverse() * corner
+			var point: Vector2 = desk.CENTER + Vector2(local.x, -local.y) * desk.FOCAL / -local.z
+			var expected: Vector2 = slot.pose * Vector2(x * 30, slot.local_rect.position.y)
+			aligned = aligned and point.distance_to(expected) < .01
+		aligned = aligned and slot.layer > prev_layer
+		prev_layer = slot.layer
+	check(aligned, "倾斜和重叠时牌头两角仍与点击区域对齐，遮挡顺序正确")
+	view._grip.values = Vector3i.ZERO
 	await process_frame
 	await process_frame
 	check(desk.visible and desk._used == 43, "切回平铺保留同一局所有牌")

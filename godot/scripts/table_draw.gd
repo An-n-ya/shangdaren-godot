@@ -113,13 +113,13 @@ func draw_tile(rect: Rect2, tile: int, selected: bool = false, drawn: bool = fal
 
 ## 手牌与打出的长牌共用同一副字模，叠放时只显示露出的牌头。
 func draw_long_card(center: Vector2, size: Vector2, angle: float, tile: int, lift: float = 0.0,
-		selected: bool = false, drawn: bool = false, fan: bool = false, head_height: float = 0.0) -> void:
-	draw_long_card_at(Transform2D(angle, center), size, tile, lift, selected, drawn, fan, head_height)
+		selected: bool = false, drawn: bool = false) -> void:
+	draw_long_card_at(Transform2D(angle, center), size, tile, lift, selected, drawn)
 
 
 ## 牌身与两端字印共用局部坐标。
 func draw_long_card_at(frame: Transform2D, size: Vector2, tile: int, lift: float = 0.0,
-		selected: bool = false, drawn: bool = false, fan: bool = false, head_height: float = 0.0) -> void:
+		selected: bool = false, drawn: bool = false) -> void:
 	var w := size.x
 	var face := Rect2(-size * 0.5, size)
 	var radius := clampi(roundi(w * 0.07), 2, 6)
@@ -147,18 +147,11 @@ func draw_long_card_at(frame: Transform2D, size: Vector2, tile: int, lift: float
 		var dot := face.position + Vector2(10, 10)
 		draw_circle(dot, 5, C_INK_RED)
 		draw_circle(dot, 2, C_CREAM)
-	# 扇形朝握点收窄，牌头向左让出下一列覆盖的部分。
-	# 相邻的牌被抽走时，只露出下方的空白牌身，原牌头的字不移动、不放大。
-	var band := head_height if head_height > 0.0 else size.y
-	var head_width := minf(w, band * 0.94)
-	var offset := Vector2.ZERO
-	if fan:
-		head_width = minf(head_width, w * 0.68)
-		offset = Vector2(-w * 0.13, 0 if band < 70 else minf(24, band * 0.10))
-	var tip := Vector2.UP * size.y * 0.5 + offset
+	var head_width := minf(w, size.y * 0.94)
+	var tip := Vector2.UP * size.y * 0.5
 	_draw_card_stamp(frame.translated_local(tip), head_width, tile, 1.0)
 	var reveal := smoothstep(0.79, 1.0, size.y / (w * LONG_RATIO))
-	if reveal > 0.0 and (not fan or is_equal_approx(size.y, w * LONG_RATIO)):
+	if reveal > 0.0:
 		_draw_card_stamp(frame.translated_local(-tip).rotated_local(PI), head_width, tile, reveal)
 	draw_set_transform(Vector2.ZERO)
 

@@ -55,11 +55,8 @@ func _initialize() -> void:
 		await process_frame
 	_check(v.game.my_turn, "轮到本家出牌")
 	await _frames(2)
-	var hand_rect: Variant = null
-	for h in v._hot:
-		if h.rect.size.x == 60.0 and h.rect.position.y > 560.0:
-			hand_rect = h.rect
-	_check(hand_rect != null, "手牌热区存在")
+	var hand_rect: Rect2 = v._hand_slots.back().rect
+	_check(v._hand_slot_at(hand_rect.get_center()).index == v._hand_slots.back().index, "手牌热区对应最前层的牌")
 	var before: int = v.game.hands[0].size()
 	v._handle_tap(hand_rect.get_center())
 	await _frames(2)
@@ -152,7 +149,7 @@ func _initialize() -> void:
 
 func _check_deal(v) -> void:
 	for fan in [false, true]:
-		v._set_grip(fan)
+		v._grip.values = Vector3i(88, 72, 92) if fan else Vector3i.ZERO
 		seed(6213)  # 本家依次拿到大、上，后续还有多组同字牌。
 		var received: Array[int] = []
 		var record := func(seat: int, tile: int):
@@ -184,39 +181,18 @@ func _check_deal(v) -> void:
 					positions[card.index] = location
 			if not v._incoming.has("target"):
 				continue
-			if not fan:
-				var incoming: Dictionary = v._incoming.target
-				var current: MeshInstance3D = v._desk._pool[v._desk._used - 1]
-				var depth: float = -(v._desk.eye.transform.affine_inverse() * current.position).z
-				var expected: Transform3D = v._desk.in_hand(incoming.rect, incoming.row)
-				if not is_equal_approx(depth, -(v._desk.eye.transform.affine_inverse() * expected.origin).z):
-					continue
-				var tip3d: Vector3 = current.transform * Vector3(0,0,-.59)
-				var end3d: Vector3 = expected * Vector3(0,0,-.59)
-				var delta: Vector3 = v._desk.eye.basis.inverse() * (tip3d - end3d)
-				stable = stable and absf(delta.x) < .001 and delta.y >= -.001 and current.basis.is_equal_approx(expected.basis)
-				duplicates = duplicates or planned.count(incoming.tile) > 1
-				matched = matched and current.get_surface_override_material(0).get_shader_parameter("tile") == incoming.tile \
-					and incoming.tile == planned[incoming.index] and not incoming.has("face_rect")
-				inserted[incoming.index] = v._hand_slots.size()
+			var incoming: Dictionary = v._incoming.target
+			var current: MeshInstance3D = v._desk._pool[v._desk._used - 1]
+			var angle: float = incoming.pose.get_rotation()
+			var expected: Transform3D = v._desk.in_hand(incoming.rect, incoming.layer, angle)
+			var delta: Vector3 = expected.affine_inverse() * current.position
+			if not current.basis.is_equal_approx(expected.basis):
 				continue
-			if not v._pull_mask.visible:
-				continue
-			var slot: Dictionary = v._incoming.target
-			var target: Rect2 = slot.pull_rect
-			var angle: float = slot.pose.get_rotation()
-			var pose: Dictionary = v._pull_face.pose
-			var n: int = v._hand_slots.size()
-			var at_edge: Dictionary = v._deal_pose(target, angle, v.DEAL_ALIGN)
-			var end: Dictionary = v._deal_pose(target, angle, 1.0)
-			var tip: Vector2 = end.center + Vector2.UP.rotated(angle) * end.size.y * 0.5
-			stable = stable and pose.size == at_edge.size and at_edge.size == end.size \
-				and is_equal_approx(pose.size.y / pose.size.x, v.LONG_RATIO) and pose.edge == end.edge \
-				and tip.is_equal_approx(target.get_center() + Vector2.UP.rotated(angle) * target.size.y * 0.5)
-			duplicates = duplicates or planned.count(slot.tile) > 1
-			matched = matched and slot.tile == v._pull_face.tile and slot.tile == planned[slot.index] \
-				and not slot.has("face_rect") and n == v._incoming.count
-			inserted[slot.index] = n
+			stable = stable and absf(delta.x) < .001 and delta.z <= .001 and absf(delta.y) < .001
+			duplicates = duplicates or planned.count(incoming.tile) > 1
+			matched = matched and current.get_surface_override_material(0).get_shader_parameter("tile") == incoming.tile \
+				and incoming.tile == planned[incoming.index] and not incoming.has("face_rect")
+			inserted[incoming.index] = v._hand_slots.size()
 		var elapsed: float = v._time - start_time
 		await _frames(2)
 		v.game.deal_made.disconnect(record)
@@ -234,12 +210,12 @@ func _check_deal(v) -> void:
 		_check(stationary and positions.size() == 20, grip + "从首次落位到进入首回合，每张牌的位置和角度都不变")
 		_check(inserted.size() == 20 and stable, grip + "逐张插入 20 张等比例长牌，牌头与牌位对齐")
 		_check(duplicates and matched, grip + "同字牌独立入手，飞行中不重复出现")
-		_check(v.game.my_turn and v.game.wall == 38 and v._incoming.is_empty() and not v._pull_mask.visible
+		_check(v.game.my_turn and v.game.wall == 38 and v._incoming.is_empty()
 			and v._hand_slots.size() == 20 and v._deal_backs.is_empty(), grip + "最后一张落稳后进入首回合")
 		v.game.stop_to_ready()
 		v.screen = "ready"
 		await _frames(2)
-	v._set_grip(false)
+	v._grip.values = Vector3i.ZERO
 
 
 func _check_title_cards(v) -> void:
@@ -278,9 +254,9 @@ func _check_title_cards(v) -> void:
 
 func _check_long_card(v) -> void:
 	var origin := Rect2(376, 596, 60, 84)
-	var start: Dictionary = v._discard_pose(origin, 0.0, Rules.ME, 0.0)
-	var pull: Dictionary = v._discard_pose(origin, 0.0, Rules.ME, 0.2)
-	var air: Dictionary = v._discard_pose(origin, 0.0, Rules.ME, 0.5)
+	var start: Dictionary = v._discard_pose(origin, 0.0, 0.0)
+	var pull: Dictionary = v._discard_pose(origin, 0.0, 0.2)
+	var air: Dictionary = v._discard_pose(origin, 0.0, 0.5)
 	var tip: Vector2 = start.center + Vector2.UP * start.size.y * 0.5
 	_check(tip.is_equal_approx(origin.get_center() + Vector2.UP * origin.size.y * 0.5)
 		and start.edge.y == origin.end.y, "抽牌首帧只露出原牌头")
@@ -288,14 +264,10 @@ func _check_long_card(v) -> void:
 		and pull.center.x == start.center.x and pull.center.y < start.center.y, "遮挡边缘固定，整张长牌向上滑出")
 	_check(air.lift > 0 and is_equal_approx(air.size.y / air.size.x, 11.8 / 2.9), "飞行中完整展示长牌比例")
 	var angle := -0.54
-	var fan_start: Dictionary = v._discard_pose(origin, angle, Rules.ME, 0.0)
-	var fan: Dictionary = v._discard_pose(origin, angle, Rules.ME, 0.2)
+	var fan_start: Dictionary = v._discard_pose(origin, angle, 0.0)
+	var fan: Dictionary = v._discard_pose(origin, angle, 0.2)
 	_check((fan.center - fan_start.center).normalized().is_equal_approx(Vector2.UP.rotated(angle)), "扇形沿牌面方向抽出")
-	for seat in Rules.SEATS:
-		var src: Rect2 = origin if seat == Rules.ME else v._avatar_rect(seat)
-		var end: Dictionary = v._discard_pose(src, angle if seat == Rules.ME else 0.0, seat, 1.0)
-		_check(end.center.is_equal_approx(v.CENTER_RECT.get_center()) and end.size.is_equal_approx(v.CENTER_RECT.size)
-			and is_zero_approx(end.angle) and is_zero_approx(end.lift), "座位 %d 的长牌落在吃碰动画起点" % seat)
+	_check(air.center.y + air.size.y * 0.5 < origin.end.y, "牌尾已经抽出后开始飞向牌河")
 
 
 func _check_zones(v) -> void:
@@ -333,7 +305,7 @@ func _check_zones(v) -> void:
 
 
 func _check_grip(v) -> void:
-	_check(not v._fan_hand, "默认平铺")
+	_check(v._grip.values == Vector3i.ZERO, "默认平铺")
 	v._handle_tap(v.SETTINGS_RECT.get_center())
 	await _frames(2)
 	_check(v.game.ai_level == SdrGame.Strategy.Level.V2, "默认使用 V2 收益策略")
@@ -343,29 +315,65 @@ func _check_grip(v) -> void:
 	v._handle_tap(v.AI_V2.get_center())
 	await _frames(2)
 	_check(v.game.ai_level == SdrGame.Strategy.Level.V2, "设置可切回 V2 收益策略")
-	v._handle_tap(v.FAN_GRIP.get_center())
+	var temp := FileAccess.create_temp(FileAccess.WRITE, "grip-test-", "cfg", true)
+	var path := temp.get_path_absolute()
+	temp.close()
+	v._preferences_path = path
+	var prev_hand: Array = v._hand_slots.duplicate(true)
+	v._handle_tap(v.GRIP_BUTTON.get_center())
 	await _frames(2)
-	v._handle_tap(Vector2(640, 473))
-	_check(v._fan_hand and not v._show_settings, "准备页可切换扇形")
+	_check(v._editing_grip and v._desk._used == 20 and v._hand_slots == prev_hand, "准备页预览示例牌，不改动真实手牌")
+	var target := Vector3i(83, 45, 92)
+	for i in 3:
+		var track: Rect2 = v._grip_track(i)
+		v._on_pointer_down(track.get_center())
+		v._on_pointer_move(track.end + Vector2(200, 90))
+		_check(v._grip.values[i] == 100, "滑杆越界封顶，纵向滑出仍控制原滑杆")
+		v._on_pointer_up(track.position.lerp(track.end, target[i] / 100.0))
+		await _frames(2)
+	v._handle_tap(v.GRIP_DONE.get_center())
+	v._grip.values = Vector3i.ZERO
+	v._load_preferences()
+	_check(v._grip.values == target and not v._show_settings, "三项独立调整，完成后重载保留")
+	DirAccess.remove_absolute(path)
+	v._preferences_path = ""
+	var legacy := ConfigFile.new()
+	legacy.set_value("hand", "fan", true)
+	v._grip.load_config(legacy)
+	_check(v._grip.values == v.Grip.LEGACY_FAN, "旧扇形偏好迁移为弧形紧凑手牌")
+	v._grip.values = target
 	v._demo_base()
 	v.game.my_turn = true
 	v.game.hands[0] = [0, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 23]
 	await _frames(3)
+	v._grip.values = Vector3i(0, 50, 0)
+	var single: Dictionary = v._column_layout(0, 1)
+	v._grip.values = Vector3i(100, 50, 100)
+	_check(single == v._column_layout(0, 1), "仅剩一列时弧度和列间覆盖不改变牌位或字印")
 	var hit_ok := true
-	for slot in v._hand_slots:
-		var point: Vector2 = slot.rect.get_center()
-		if v._hand_slot_at(point).get("index", -1) != slot.index:
-			hit_ok = false
-	_check(hit_ok and v._hand_slots.size() == 20, "扇形 20 张牌逐一命中，包括两侧叠牌")
 	var bounds_ok := true
-	for n in range(1, v.game.rules.config.win_tile_count() + 1):
-		for i in n:
-			var layout: Dictionary = v._column_layout(i, n)
-			var area: Rect2 = layout.area.grow_individual(3, 15, 3, 3)
-			var box: Rect2 = layout.frame * area
-			if not Rect2(238, 352, 800, 368).encloses(box):
-				bounds_ok = false
-	_check(bounds_ok, "扇形不同列数及选中抬起均避开桌心、明牌和未见牌表")
+	var uniform_ink := true
+	for values in [Vector3i.ZERO, Vector3i(100, 0, 0), Vector3i(0, 100, 100), Vector3i(100, 100, 100), target]:
+		v._grip.values = values
+		for counts in [true, false]:
+			v._show_counts = counts
+			await _frames(2)
+			for slot in v._hand_slots:
+				var point: Vector2 = slot.rect.get_center()
+				var ink: Vector2 = point + slot.pose.x * (slot.stamp.y * 60.0)
+				hit_ok = hit_ok and v._hand_slot_at(ink).get("index", -1) == slot.index
+				uniform_ink = uniform_ink and slot.stamp.x == v._hand_slots[0].stamp.x
+			var limit: float = v.COUNTS_PANEL.position.x if counts else v.COUNTS_TOGGLE.position.x
+			for n in range(1, v.game.rules.config.win_tile_count() + 1):
+				for i in n:
+					var layout: Dictionary = v._column_layout(i, n)
+					var area: Rect2 = layout.area.grow_individual(0, 15, 0, 0)
+					var box: Rect2 = layout.frame * area
+					bounds_ok = bounds_ok and Rect2(239, 348, 802, 372).encloses(box)
+					bounds_ok = bounds_ok and box.end.x + v.Grip.DRAW_GAP + v.CARD_SIZE.x < limit
+	_check(hit_ok and v._hand_slots.size() == 20, "不同握法下 20 张牌逐一命中字印，包括两侧叠牌")
+	_check(uniform_ink, "最右列无覆盖时字印与其余牌等大")
+	_check(bounds_ok, "极值组合下牌头、抬牌和新摸的牌均不遮挡牌表与明牌")
 	var first: Dictionary = v._hand_slots[0]
 	var point: Vector2 = first.rect.get_center()
 	v._on_pointer_down(point)
@@ -401,31 +409,37 @@ func _check_grip(v) -> void:
 	var grouped: Array = v._hand_cols.duplicate(true)
 	v._handle_tap(v.SETTINGS_RECT.get_center())
 	await _frames(2)
-	v._handle_tap(v.FLAT_GRIP.get_center())
+	v._handle_tap(v.GRIP_BUTTON.get_center())
 	await _frames(2)
-	v._handle_tap(Vector2(640, 531))
+	var original_pose: Transform2D = v._hand_slots[0].pose
+	v._handle_tap(v.GRIP_RESET.get_center())
 	await _frames(2)
-	_check(not v._fan_hand and not v._show_settings and v._hand_cols == grouped, "局中切回平铺保留手动分组")
+	_check(original_pose != v._hand_slots[0].pose and not v._can_drag_hand() and not v.game.is_processing(),
+		"局中实时预览更新倾角，暂停玩家倒计时并阻止误出牌")
+	v._handle_tap(v.GRIP_CANCEL.get_center())
+	await _frames(2)
+	_check(v._grip.values == target and v.game.is_processing(), "取消恢复原握法和计时")
+	v._handle_tap(v.GRIP_BUTTON.get_center())
+	await _frames(2)
+	v._handle_tap(v.GRIP_RESET.get_center())
+	v._handle_tap(v.GRIP_DONE.get_center())
+	await _frames(2)
+	_check(v._grip.values == Vector3i.ZERO and not v._show_settings and v._hand_cols == grouped, "局中切回平铺保留手动分组")
 	v.game.stop_to_ready()
 	v.screen = "ready"
 	await _frames(2)
 
 
 func _check_pull(v, slot: Dictionary, pose: Dictionary) -> bool:
-	if v._fan_hand:
-		return v._pull_mask.visible and v._pull_face.pose == pose
 	var moving: MeshInstance3D = v._desk._pool[v._desk._used-1]
-	return moving.visible and moving.transform.is_equal_approx(v._desk.hand_pose(pose.center, pose.angle, slot.row)) \
+	return moving.visible and moving.transform.is_equal_approx(v._desk.hand_pose(pose.center, pose.angle, slot.layer)) \
 		and moving.get_surface_override_material(0).get_shader_parameter("tile") == slot.tile
 
 
 func _check_drag_cards(v) -> void:
-	var draws := [0]
-	var count_draw := func(): draws[0] += 1
-	v._pull_card.draw.connect(count_draw)
 	for fan in [false, true]:
 		v._demo_base()
-		v._set_grip(fan)
+		v._grip.values = Vector3i(88, 72, 92) if fan else Vector3i.ZERO
 		v.game.hands[0] = [0, 0, 3, 4, 6, 7, 9, 11, 13, 15, 17, 18, 20, 23]
 		v.game._run_game(v.game._run_id)
 		await _frames(3)
@@ -439,9 +453,8 @@ func _check_drag_cards(v) -> void:
 		var full: Dictionary = v._drag_pose(v._drag, dest)
 		_check(start.size == v.CARD_SIZE and start.size == full.size and start.has("edge")
 			and not full.has("edge"), "整张牌尺寸不变，离开手牌后解除遮挡")
-		draws[0] = 0
 		await _frames(12)
-		_check((not fan or draws[0] > 0) and _check_pull(v, slot, start) and v._drag_pose(v._drag, near) == start,
+		_check(_check_pull(v, slot, start) and v._drag_pose(v._drag, near) == start,
 			"停手时牌尾保持遮挡，不自动伸出")
 		if not fan:
 			var initial: Dictionary = v._drag_pose(v._drag, src)
@@ -454,7 +467,9 @@ func _check_drag_cards(v) -> void:
 		_check(not sideways.has("edge") and sideways.size == start.size, "横向理牌也抽出完整长牌")
 		v._on_pointer_move(dest)
 		await _frames(2)
-		_check(not v._pull_mask.visible, "抽出后不残留遮挡层")
+		var airborne: Dictionary = v._drag_pose(v._drag, dest)
+		_check(v._desk._pool[v._desk._used - 1].transform.is_equal_approx(
+			v._desk.hand_pose(airborne.center, airborne.angle, v.Grip.FRONT)), "抽出后位于手牌最前层")
 		v._on_pointer_move(near)
 		await _frames(2)
 		_check(_check_pull(v, slot, start), "拖回原处时牌尾重新插回牌叠")
@@ -474,20 +489,22 @@ func _check_drag_cards(v) -> void:
 		var released: Dictionary = v._drag_pose(v._drag, dest)
 		v._on_pointer_up(dest)
 		await _frames(2)
-		var first: Dictionary = v._release_pose(v._fx.release, 0.0)
-		var last: Dictionary = v._release_pose(v._fx.release, 1.0)
-		_check(first.center == released.center and first.size == released.size and first.angle == released.angle, "从松手位置接续飞行")
-		_check(last.center.is_equal_approx(v.CENTER_RECT.get_center()) and last.size.is_equal_approx(v.CENTER_RECT.size)
-			and v.game.river.size() == river_before + 1 and v.game.river.back() == slot.tile and v._release == null, "长牌落桌且只打出所拖的牌")
-	v._pull_card.draw.disconnect(count_draw)
-	v._set_grip(false)
+		v._desk.begin_frame(false)
+		v._action_3d(0.0)
+		var first: Transform3D = v._desk._pool[0].transform
+		v._action_3d(0.9999)
+		var last: Transform3D = v._desk._pool[1].transform
+		_check(first.is_equal_approx(v._desk.hand_pose(released.center, released.angle, v.Grip.FRONT)), "从松手位置接续飞行")
+		_check(last.is_equal_approx(v._desk.river_pose(-1)) and v.game.river.size() == river_before + 1
+			and v.game.river.back() == slot.tile and v._release == null, "长牌落桌且只打出所拖的牌")
+	v._grip.values = Vector3i.ZERO
 
 
 func _check_merge_identical(v) -> void:
 	# 截图牌例：两张小与单张小分列，正在等吃「士」。
 	for fan in [false, true]:
 		v._demo_base()
-		v._set_grip(fan)
+		v._grip.values = Vector3i(88, 72, 92) if fan else Vector3i.ZERO
 		v.game.hands[0] = [9, 9, 9, 9, 10, 11, 13, 13, 13, 19, 19, 23, 23]
 		v._hand_cols = [[9, 9, 9, 9], [10, 11], [13, 13], [13], [19, 19], [23, 23]]
 		v.game.pending_claim = {"tile": 11, "from": Rules.OPP2, "options": ["chi"]}
@@ -529,13 +546,13 @@ func _check_merge_identical(v) -> void:
 		await _frames(2)
 		_check(v._hand_cols[2] == [13, 13, 13] and v._hand_cols.size() == 5
 			and v.game.hands[0] == original_hand, "自己回合从左向右合并同字")
-	v._set_grip(false)
+	v._grip.values = Vector3i.ZERO
 
 
 func _check_hand_layers(v) -> void:
 	for fan in [false, true]:
 		v._demo_base()
-		v._set_grip(fan)
+		v._grip.values = Vector3i(88, 72, 92) if fan else Vector3i.ZERO
 		v.game.hands[0] = [3, 4, 5, 5]
 		v._hand_cols = [[3, 4, 5, 5]]
 		v.game.my_turn = true
@@ -564,14 +581,14 @@ func _check_hand_layers(v) -> void:
 		_check(v._hand_slots[row - 1].face_rect.has_point(covered.get_center()), "松手后合拢前仍显示被遮住的牌身")
 		await create_timer(SdrGame.DISCARD_FLIGHT).timeout
 		_check(v._hand_slots[row - 1].face_rect == v._hand_slots[row - 1].local_rect, "合拢后下一张牌重新遮住牌身")
-	v._set_grip(false)
+	v._grip.values = Vector3i.ZERO
 
 
 func _check_draws(v) -> void:
 	for fan in [false, true]:
 		var grip := "扇形" if fan else "平铺"
 		v._demo_base()
-		v._set_grip(fan)
+		v._grip.values = Vector3i(88, 72, 92) if fan else Vector3i.ZERO
 		v.game.hands[Rules.ME] = [0, 1, 2]
 		await _frames(2)
 		var slots: Array = v._hand_slots
@@ -621,7 +638,7 @@ func _check_draws(v) -> void:
 		v._focus_t = v._time - SdrGame.DISCARD_FLIGHT * 0.78
 		await _frames(2)
 		_check(v._fx.target == slots[0] and not slots[0].has("face_rect") and slots[1].has("face_rect")
-			and (v._pull_mask.visible if fan else v._desk._pool[v._desk._used - 2].visible),
+			and v._desk._pool[v._desk._used - 2].visible,
 			grip + "插入时新牌只绘制动态牌面，原来的同字牌仍在")
 		v._focus_t = v._time - SdrGame.DISCARD_FLIGHT
 		await _frames(2)
@@ -669,7 +686,7 @@ func _check_draws(v) -> void:
 			grip + "托管打出旧牌后新牌立即归位")
 		v._show_counts = false
 		v._reduced_motion = false
-	v._set_grip(false)
+	v._grip.values = Vector3i.ZERO
 	v._demo_base()
 	v._hand_cols = [[0, 2], [1, 2]]
 	v._insert_tile_into_cols(1)

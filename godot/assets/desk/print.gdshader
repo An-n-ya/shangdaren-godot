@@ -6,10 +6,17 @@ uniform int tile;
 uniform bool marks;
 uniform bool drawn;
 uniform int accent;
+// 手牌上端字印的等比缩放和水平偏移。背面、牌河以及明牌用原图。
+uniform vec2 stamp = vec2(1.0, 0.0);
 
 void fragment() {
 	vec2 cell = vec2(float(tile % 6), float(tile / 6));
-	vec2 at = (cell + mix(vec2(0.018,0.005), vec2(0.982,0.995), UV)) / vec2(6.,4.);
+	vec2 paper = UV;
+	if (stamp.x < 1.0 && UV.y < 0.32) {
+		paper.x = clamp((UV.x - 0.5 - stamp.y) / stamp.x + 0.5, 0.0, 1.0);
+		paper.y = min(UV.y / stamp.x, 0.32);
+	}
+	vec2 at = (cell + mix(vec2(0.018,0.005), vec2(0.982,0.995), paper)) / vec2(6.,4.);
 	vec3 ink = texture(atlas, at).rgb;
 	vec2 xy = UV * vec2(1., 118./29.);
 	vec2 edge = min(xy, vec2(1.,118./29.) - xy);

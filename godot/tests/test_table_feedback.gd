@@ -134,8 +134,8 @@ func night_and_portraits() -> void:
 
 
 func claims() -> void:
-	for fan in [false, true]:
-		v._set_grip(fan)
+	for values in [Vector3i.ZERO, Vector3i(60, 80, 90)]:
+		v._grip.values = values
 		fixture("上大孔乙七十尔小生八八九子佳作礼", ["化三千"])
 		var before: Array = v.game.hands[0].duplicate()
 		var options := SdrGame.claim_options(v.game.engine.claim_actions(0, 15, 2))
@@ -171,8 +171,8 @@ func claims() -> void:
 
 
 func gangs() -> void:
-	for fan in [false, true]:
-		v._set_grip(fan)
+	for values in [Vector3i.ZERO, Vector3i(60, 80, 90)]:
+		v._grip.values = values
 		fixture("孔孔孔化化化七十士尔小生八九子佳作仁礼")
 		v.game.engine.river_seats.clear()
 		v.game.engine.current_seat = 2
@@ -197,7 +197,7 @@ func gangs() -> void:
 				break
 			await process_frame
 		check(v.game.can_self_hu and v.game.drawn_tile == 23 and v.game.wall == 0
-			and (fan or v._desk._used == 21), "杠后补摸礼可自摸，平铺显示全部 21 张")
+			and v._desk._used == 21, "杠后补摸礼可自摸，显示全部 21 张")
 		v.game.declare_self_hu()
 		await frames()
 		v._skip_score()
@@ -286,7 +286,7 @@ func movement() -> void:
 	v._on_pointer_up(dest)
 	check(v._returning != null, "无效落点触发回落")
 	await create_timer(v.RETURN_TIME + 0.05).timeout
-	check(v._returning == null and v.game.river.is_empty() and not v._pull_mask.visible, "回落完成且不出牌")
+	check(v._returning == null and v.game.river.is_empty(), "回落完成且不出牌")
 
 
 func discard_sounds() -> void:

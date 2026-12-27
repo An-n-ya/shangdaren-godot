@@ -200,7 +200,7 @@ func end_frame() -> void:
 		_pool[i].hide()
 
 
-func card(tile: int, pose: Transform3D, accent := 0, drawn := false, resting := true) -> void:
+func card(tile: int, pose: Transform3D, accent := 0, drawn := false, resting := true, stamp := Vector2.RIGHT) -> void:
 	if _used == _pool.size():
 		var obj := MeshInstance3D.new()
 		obj.mesh = _mesh
@@ -224,16 +224,16 @@ func card(tile: int, pose: Transform3D, accent := 0, drawn := false, resting := 
 	mat.set_shader_parameter("accent", accent)
 	mat.set_shader_parameter("drawn", drawn)
 	mat.set_shader_parameter("marks", _marks)
+	mat.set_shader_parameter("stamp", stamp)
 	instance.get_child(0).visible = resting
 	instance.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON if resting and pose.origin.y < 0.9 else GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 
 
-func hand_pose(center: Vector2, angle := 0.0, row := 0) -> Transform3D:
-	var depth := HAND_DEPTH - row * .012
+func hand_pose(center: Vector2, angle := 0.0, layer := 0) -> Transform3D:
+	# 每列压住左邻，列内下一张压住上一张。同步缩放以保持屏幕上的牌宽和点击区域一致。
+	var depth := HAND_DEPTH - layer * .010
 	var pose := facing_pose(center, angle, depth)
-	# 前排更靠近镜头，按牌头而非牌心对齐，避免层数改变时字印上跳。
-	if row < 5:
-		pose = pose.translated_local(Vector3.BACK * HEAD.y * ((HAND_DEPTH - depth) / FOCAL))
+	pose.basis = pose.basis.scaled(Vector3.ONE * (depth / HAND_DEPTH))
 	return pose
 
 
@@ -243,8 +243,9 @@ func facing_pose(center: Vector2, angle: float, depth: float) -> Transform3D:
 	return Transform3D(axes, eye.transform * Vector3(pos.x,-pos.y,-depth))
 
 
-func in_hand(rect: Rect2, row := 0) -> Transform3D:
-	return hand_pose(Vector2(rect.get_center().x,rect.position.y + HEAD.y),0,row)
+func in_hand(rect: Rect2, layer := 0, angle := 0.0) -> Transform3D:
+	var center := rect.get_center() + Vector2.DOWN.rotated(angle) * (HEAD.y - rect.size.y * 0.5)
+	return hand_pose(center, angle, layer)
 
 
 func meld_pose(seat: int, group: int, index: int) -> Transform3D:
