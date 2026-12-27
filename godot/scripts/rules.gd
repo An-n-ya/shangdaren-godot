@@ -18,6 +18,7 @@ const MELD_SEQ := "seq"
 
 
 var config: RuleSet
+var jing_tile: int
 var catalogs: Array[PatternCatalog] = []
 
 
@@ -37,12 +38,13 @@ static func round_name(tile: int) -> String:
 	return ROUND_NAMES[round_of(tile)]
 
 
-func _init(source: RuleSet = DEFAULT) -> void:
+func _init(source: RuleSet = DEFAULT, flipped := -1) -> void:
 	var error := source.validation_error(ROUNDS, SEATS) if source != null else "未指定玩法。"
 	if not error.is_empty():
 		push_error(error + " 使用内置默认玩法。")
-		source = RuleSet.new()
+		source = DEFAULT
 	config = source.duplicate(true)
+	jing_tile = flipped if config.flip_jing else -1
 	for r in ROUNDS:
 		var base := r * 3
 		var atoms := [scored_group(MELD_SEQ, [base, base + 1, base + 2], false)]
@@ -57,18 +59,48 @@ func threshold(seat: int) -> int:
 	return config.dealer_min_hu if seat == ME else config.player_min_hu
 
 
-## 精牌按张计分，与句/克基础分叠加；散牌和对子同样有精牌分。
+## 翻精玩法下，上和翻出的字分别按张计分，翻上时两项合计。
+func is_jing(tile: int) -> bool:
+	if tile < 0:
+		return false
+	if config.flip_jing:
+		return tile == jing_tile
+	return round_of(tile) in config.jing_rounds
+
+
+func jing_mask() -> int:
+	var mask := 0
+	for tile in CHARS.length():
+		if is_jing(tile):
+			mask |= 1 << tile
+	return mask
+
+
+func _tile_hu(tile: int, exposed: bool) -> float:
+	if config.flip_jing:
+		return 4.0 * int(tile == 0) + config.concealed_jing_hu * int(tile == jing_tile)
+	if round_of(tile) in config.jing_rounds:
+		return config.exposed_jing_hu if exposed else config.concealed_jing_hu
+	return 0.0
+
+
 func jing_hu(tiles: Array, exposed: bool) -> float:
 	var hu := 0.0
 	for tile in tiles:
-		if round_of(tile) in config.jing_rounds:
-			hu += config.exposed_jing_hu if exposed else config.concealed_jing_hu
+		hu += _tile_hu(tile, exposed)
 	return hu
 
 
-## 杠统一计基础分，明暗只影响精牌分。接胡补成的组沿用暗组计分。
+## 自带胡数的同字组只计单张分。接胡补成的克沿用暗克计分。
 func group_hu(kind: String, tiles: Array, exposed: bool) -> float:
 	var hu := jing_hu(tiles, exposed)
+	if config.flip_jing and kind != MELD_SEQ:
+		if tiles[0] == 0 or tiles[0] == jing_tile:
+			return hu
+		if kind == MELD_PENG and tiles[0] in [1, 2]:
+			return 4.0
+		if kind == MELD_GANG and exposed and round_of(tiles[0]) in config.scoring_rounds:
+			return config.exposed_gang_hu
 	if round_of(tiles[0]) in config.scoring_rounds:
 		if kind == MELD_GANG:
 			hu += config.gang_hu
@@ -128,18 +160,20 @@ static func round_counts(hand: Array) -> Array[Vector3i]:
 
 
 ## 每个已宣告的杠也只占一组，第四张由补摸平衡；余下各轮必须精确用完所有牌，枚举拆法并选胡息最高者。
-func find_wins(hand: Array, melds: Array, min_hu: int) -> Variant:
+func find_wins(hand: Array, melds: Array, min_hu: int, claimed := -1) -> Variant:
 	if melds.size() > config.win_groups or hand.size() + 3 * melds.size() != config.win_tile_count():
 		return null
-	return _solve(round_counts(hand), melds, min_hu)
+	return _solve(round_counts(hand), melds, min_hu, claimed)
 
 
-func _solve(counts: Array[Vector3i], melds: Array, min_hu: int) -> Variant:
+func _solve(counts: Array[Vector3i], melds: Array, min_hu: int, claimed := -1) -> Variant:
 	var choices := []
 	for r in ROUNDS:
 		if counts[r] == Vector3i.ZERO:
 			continue
 		var options: Array = catalogs[r].exact.get(counts[r], [])
+		if config.flip_jing and claimed >= 0 and round_of(claimed) == r:
+			options = options.filter(func(p): return p.claim_mask & (1 << (claimed % 3)))
 		if options.is_empty():
 			return null
 		choices.append(options)
@@ -194,8 +228,8 @@ func analyze(hand: Array, melds: Array) -> Dictionary:
 		var p := catalogs[r].best_partial(counts[r])
 		# 暗手全部精牌统一计分；局部最优拆解只贡献额外的句克基础分。
 		hu += p.base_hu
-		if r in config.jing_rounds:
-			hu += (counts[r].x + counts[r].y + counts[r].z) * config.concealed_jing_hu
+		for i in 3:
+			hu += counts[r][i] * _tile_hu(r * 3 + i, false)
 		if not p.groups.is_empty():
 			state[r] = 2
 		elif state[r] == 0 and not p.pairs.is_empty():

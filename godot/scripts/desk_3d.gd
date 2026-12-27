@@ -35,6 +35,8 @@ var _shade := PlaneMesh.new()
 var _pool: Array[MeshInstance3D] = []
 var _used := 0
 var _marks := false
+var _jing_mask := 0
+var _seconds := 0.0
 var _random := RandomNumberGenerator.new()
 var _river: Array[Transform3D] = []
 var _keys: Array[int] = []
@@ -190,9 +192,11 @@ func title_pose(i: int, t: float, count: int, scene_time: float) -> Transform3D:
 	return pose * Transform3D(spread, offset)
 
 
-func begin_frame(marks: bool) -> void:
+func begin_frame(marks: bool, jing_mask := 0, seconds := 0.0) -> void:
 	_used = 0
 	_marks = marks
+	_jing_mask = jing_mask
+	_seconds = seconds
 
 
 func end_frame() -> void:
@@ -224,13 +228,15 @@ func card(tile: int, pose: Transform3D, accent := 0, drawn := false, resting := 
 	mat.set_shader_parameter("accent", accent)
 	mat.set_shader_parameter("drawn", drawn)
 	mat.set_shader_parameter("marks", _marks)
+	mat.set_shader_parameter("jing", tile >= 0 and (_jing_mask & (1 << tile)) != 0)
+	mat.set_shader_parameter("seconds", _seconds)
 	mat.set_shader_parameter("stamp", stamp)
 	instance.get_child(0).visible = resting
 	instance.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON if resting and pose.origin.y < 0.9 else GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 
 
 func hand_pose(center: Vector2, angle := 0.0, layer := 0) -> Transform3D:
-	# 每列压住左邻，列内下一张压住上一张。同步缩放以保持屏幕上的牌宽和点击区域一致。
+	# 每列压住右邻（露出右上角小字），列内下一张压住上一张。同步缩放以保持屏幕上的牌宽和点击区域一致。
 	var depth := HAND_DEPTH - layer * .010
 	var pose := facing_pose(center, angle, depth)
 	pose.basis = pose.basis.scaled(Vector3.ONE * (depth / HAND_DEPTH))

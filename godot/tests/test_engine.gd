@@ -39,7 +39,7 @@ func _check_actions() -> void:
 		and engine.legal_actions(1).is_empty(), "可自摸时只允许本家自摸或过")
 	var branch = engine.fork()
 	branch.step([{"seat": 0, "type": "self"}])
-	_check(branch.result.hu == 16.5 and branch.result.self_draw and branch.step().is_empty()
+	_check(branch.result.hu == 12 and branch.result.roots == 3 and branch.result.self_draw and branch.step().is_empty()
 		and engine.result == null, "分支自摸后停止，原局未改变")
 	engine.step([{"seat": 0, "type": "pass"}])
 	_check(engine.phase == Phase.DISCARD_ONLY and engine.legal_actions(0).size() == 17
@@ -68,22 +68,24 @@ func _check_priorities() -> void:
 	engine.hands[0] = [0, 2, 12]
 	engine.hands[1] = [1, 1, 16]
 	var chi := {"type": "chi", "seat": 0, "tile": 1, "pair": [0, 2]}
+	var pass_action := {"type": "pass", "seat": 0, "tile": 1}
 	var peng := {"type": "peng", "seat": 1, "tile": 1, "pair": [1, 1]}
-	var forged := chi.duplicate(true)
+	var forged := peng.duplicate(true)
 	forged.pair = [0, 12]
-	_check(engine.step([chi]).is_empty() and engine.step([chi, chi]).is_empty()
-		and engine.step([peng, forged]).is_empty() and engine.river == [9, 1]
-		and engine.hands[1] == [1, 1, 16], "整批拒绝漏选、重复座位及伪造的吃牌组合")
+	_check(engine.step([pass_action]).is_empty() and engine.step([pass_action, pass_action]).is_empty()
+		and engine.step([chi, peng]).is_empty()
+		and engine.step([pass_action, forged]).is_empty() and engine.river == [9, 1]
+		and engine.hands[1] == [1, 1, 16], "整批拒绝漏选、重复座位、吃牌和伪造的碰牌组合")
 	_check(engine.legal_actions(0, [peng]) == [{"type": "pass", "seat": 0, "tile": 1}],
-			"另一家已碰时不再提示吃")
+			"有搭子也只能过牌")
 	var copy = engine.fork()
-	var event := engine.step([chi, peng])
-	_check(event == copy.step([peng, chi]) and event.kind == "peng" and engine.current_seat == 1
+	var event := engine.step([pass_action, peng])
+	_check(event == copy.step([peng, pass_action]) and event.kind == "peng" and engine.current_seat == 1
 		and engine.river_seats == [1] and copy.river_seats == [1]
 		and engine.river == [9] and engine.hands[1] == [16] and engine.melds[1][0].tiles == [1, 1, 1],
-			"碰优先于吃，与提交顺序无关，牌河只移走最后一张")
+			"碰与提交顺序无关，牌河只移走最后一张")
 	_check(engine.phase == Phase.DISCARD_ONLY and engine.legal_actions(1) == [{"type": "discard", "seat": 1, "tile": 16}],
-			"吃碰后不摸牌，必须打出一张")
+			"碰后不摸牌，必须打出一张")
 	copy.melds[1][0].tiles.clear()
 	copy.river.clear()
 	_check(engine.melds[1][0].tiles.size() == 3 and engine.river == [9], "分支不共享明组和牌河")
@@ -99,7 +101,7 @@ func _check_priorities() -> void:
 	copy.step([hu, {"seat": 0, "type": "peng", "pair": [23, 23], "tile": 23}])
 	_check(copy.result.winner_seat == 1 and not copy.result.self_draw and copy.river == [23],
 			"接胡优先于碰，和牌留在牌河")
-	engine.hands[0] = [1, 1, 1, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 23]
+	engine.hands[0] = [1, 1, 1, 3, 3, 3, 6, 6, 6, 9, 10, 11, 12, 13, 14, 15, 16, 17, 23]
 	copy = engine.fork()
 	engine.step([hu, {"seat": 0, "type": "hu", "tile": 23}])
 	copy.step([{"seat": 0, "type": "pass", "tile": 23}, hu])
@@ -114,12 +116,12 @@ func _check_gangs() -> void:
 	engine.current_seat = 1
 	engine.river.assign([8, 3])
 	engine.river_seats.assign([0, 1])
-	var rest := [6, 6, 6, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 23]
+	var rest := [0, 1, 2, 6, 6, 6, 9, 10, 11, 12, 13, 14, 15, 16, 17, 23]
 	engine.hands[0] = [3, 3, 3] + rest
-	engine.hands[2] = [4, 5, 7]
+	engine.hands[2] = [3, 3, 7]
 	var gang := {"seat": 0, "type": "gang", "mode": "open", "tile": 3}
-	var chi := {"seat": 2, "type": "chi", "tile": 3, "pair": [4, 5]}
-	_check(gang not in engine.legal_actions(0) and engine.step([gang, chi]).is_empty(),
+	var peng := {"seat": 2, "type": "peng", "tile": 3, "pair": [3, 3]}
+	_check(gang not in engine.legal_actions(0) and engine.step([gang, peng]).is_empty(),
 		"牌墙空时不能杠，非法操作不取走弃牌")
 	engine.wall_tiles = [23]
 	_check(gang in engine.legal_actions(0) and "peng" in SdrGame.claim_options(engine.legal_actions(0)),
@@ -130,18 +132,21 @@ func _check_gangs() -> void:
 	var copy = engine.fork()
 	copy.hands[2] = WAITING + [23]
 	copy.hands[2].erase(3)
+	copy.hands[2].erase(4)
+	copy.hands[2].erase(5)
+	copy.hands[2].append_array([3, 3])
 	var hu := {"seat": 2, "type": "hu", "tile": 3}
 	_check(gang not in copy.legal_actions(0, [hu]) and copy.step([gang, hu]).kind == "finished"
 		and copy.result.winner_seat == 2 and copy.river == [8, 3], "接胡优先于杠")
-	var event := engine.step([chi, gang])
+	var event := engine.step([peng, gang])
 	_check(event.kind == "gang" and engine.phase == Phase.DRAW and engine.current_seat == 0
 		and engine.river == [8] and engine.river_seats == [0] and engine.hands[0] == rest
-		and engine.melds[0][0].tiles == [3, 3, 3, 3] and engine.unseen_counts(2)[3] == 0,
-		"杠优先于吃，只取一张弃牌，四张全部计入已见")
-	_check(engine.rules.analyze(rest, engine.melds[0]).hu == 13 and engine.step().tile == 23
-		and engine.win_for(0).hu == 13, "杠计 4 胡，补摸后凑齐六组一对")
+		and engine.melds[0][0].tiles == [3, 3, 3, 3] and engine.unseen_counts(1)[3] == 0,
+		"抛优先于碰，只取一张弃牌，四张全部计入已见")
+	_check(engine.rules.analyze(rest, engine.melds[0]).hu == 14 and engine.step().tile == 23
+		and engine.win_for(0).hu == 14, "明抛计 6 胡，补摸后凑齐六组一对")
 	engine.step([{"type": "self", "seat": 0}])
-	_check(engine.result.self_draw and engine.result.win.groups.size() == 6 and engine.result.hu == 13,
+	_check(engine.result.self_draw and engine.result.win.groups.size() == 6 and engine.result.hu == 14,
 		"杠上自摸以实际胡息结算")
 
 	engine = RoundEngine.new(Rules.new())
@@ -149,8 +154,8 @@ func _check_gangs() -> void:
 	engine.wall_tiles = [8, 6]
 	engine.hands[0] = [0, 0, 0, 0, 6, 6, 6, 7]
 	var dark := {"type": "gang", "seat": 0, "tile": 0, "mode": "concealed"}
-	_check(engine.step([dark]).kind == "gang" and engine.rules.meld_hu(engine.melds[0]) == 12
-		and engine.river.is_empty(), "暗杠上计基础 4 胡和四张暗精，牌河不变")
+	_check(engine.step([dark]).kind == "gang" and engine.rules.meld_hu(engine.melds[0]) == 16
+		and engine.river.is_empty(), "暗抛上只计四张上共 16 胡，牌河不变")
 	engine.step()
 	_check(engine.legal_actions(0).front().type == "gang" and engine.step([engine.legal_actions(0).front()]).tile == 6
 		and engine.step().tile == 8 and engine.hands[0] == [7, 8], "补牌后可连杠，每杠只补摸一张")
@@ -161,11 +166,9 @@ func _check_gangs() -> void:
 	engine.hands[0] = [0, 9]
 	engine.melds[0] = [{"type": "peng", "tiles": [0, 0, 0]}, {"type": "seq", "tiles": [3, 4, 5]}]
 	var added := {"type": "gang", "seat": 0, "tile": 0, "mode": "added", "index": 0}
-	var forged := added.duplicate()
-	forged.index = 1
-	_check(engine.step([forged]).is_empty() and engine.step([added]).index == 0
-		and engine.hands[0] == [9] and engine.melds[0].size() == 2 and engine.melds[0][1].type == "seq"
-		and engine.rules.meld_hu(engine.melds[0]) == 8, "补杠只替换对应明克，明精另计，原克不重复得分")
+	_check(added not in engine.legal_actions(0) and engine.step([added]).is_empty()
+		and engine.hands[0] == [0, 9] and engine.melds[0][0].tiles == [0, 0, 0],
+		"碰过的牌摸到第四张也不能补抛")
 	config.allow_gang = false
 	engine = RoundEngine.new(Rules.new(config))
 	engine.phase = Phase.TURN
@@ -187,6 +190,14 @@ func _simulate(config: RuleSet, level: Strategy.Level) -> Dictionary:
 	var ai := Strategy.new(engine.rules)
 	engine.start()
 	var deck := engine.wall_tiles.duplicate()
+	if config.flip_jing:
+		var branch = engine.fork()
+		var other := deck.duplicate()
+		var index := deck.find((deck[0] + 1) % 24)
+		other[0] = deck[index]
+		other[index] = deck[0]
+		_check(branch.start(other) and branch.rules.jing_tile == other[0] and engine.rules.jing_tile == deck[0],
+			"按牌序翻精，分支重开不影响原局")
 	var events := []
 	var ok := true
 	while engine.result == null and events.size() < 500:

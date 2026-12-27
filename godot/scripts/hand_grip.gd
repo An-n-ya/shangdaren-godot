@@ -49,10 +49,10 @@ func column(index: int, count: int, right_limit: float) -> Dictionary:
 	var sag := 32.0 * t * t * angle_max / 0.44
 	var pivot := Vector2(cx + offset * spacing, 628.0 + sag)
 	var area := Rect2(-WIDTH * 0.5, -height - 32.0, WIDTH, height + HEAD)
-	# 整手牌保持同样的字号。最右列无遮挡，其他列将字印移到露出的牌面中央。
+	# 整手牌保持同样的字号。最左列无遮挡，其余列从右向左叠放，字印移到露出的右侧牌面中央。
 	var visible := WIDTH if count == 1 else clampf(spacing - 2.0 * angle_max / gaps * 32.0, 30.0, WIDTH)
 	var scale := minf(visible, pitch() / 1.10) / WIDTH
-	var shift := (visible - WIDTH) / (2.0 * WIDTH) if index < count - 1 else 0.0
+	var shift := (WIDTH - visible) / (2.0 * WIDTH) if index > 0 else 0.0
 	return {"frame": Transform2D(angle, pivot), "area": area, "stamp": Vector2(scale, shift)}
 
 

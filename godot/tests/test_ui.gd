@@ -87,7 +87,7 @@ func _initialize() -> void:
 	v._handle_tap(Vector2(640, 638))
 	await _frames(2)
 	_check(not v._show_rules and v._show_settings, "规则返回设置")
-	v._handle_tap(Vector2(640, 473))
+	v._handle_tap(Vector2(640, 563))
 	await create_timer(v.OPENING_DURATION).timeout
 	await _frames(2)
 	_check(v.screen == "room" and not v.game.running and not v._show_settings, "设置返回房间")
@@ -178,8 +178,12 @@ func _check_deal(v) -> void:
 		var matched := true
 		var duplicates := false
 		var deadline: float = v._time + 10.0
+		var longest_frame := 0.0
+		var last_time := start_time
 		while v._time < deadline:
 			await process_frame
+			longest_frame = maxf(longest_frame, v._time - last_time)
+			last_time = v._time
 			if not v._deal_active:
 				break
 			# 以完整手牌的下标区分同字牌，从第一次出现到发牌结束逐帧比较。
@@ -210,7 +214,7 @@ func _check_deal(v) -> void:
 		_check(v.game.hands[Rules.OPP].size() == 19 and v.game.hands[Rules.OPP2].size() == 19,
 			grip + "两位闲家各发 19 张")
 		var duration: float = (v.game.rules.config.opening_count(Rules.SEATS) - 1) * SdrGame.DEAL_INTERVAL + SdrGame.DEAL_FLIGHT
-		_check(absf(elapsed - duration) <= 2.0 * v.get_process_delta_time(), grip + "发牌总时长不累积逐张取整误差")
+		_check(absf(elapsed - duration) <= 2.0 * longest_frame, grip + "发牌总时长不累积逐张取整误差")
 		_check(received.slice(0, 2) == [1, 0] and inserted.get(0) == 2
 			and inserted.get(1) == 1, grip + "先发大再发上，画面按最终牌位从下往上插")
 		received.sort()
@@ -382,7 +386,7 @@ func _check_grip(v) -> void:
 					bounds_ok = bounds_ok and Rect2(239, 348, 802, 372).encloses(box)
 					bounds_ok = bounds_ok and box.end.x + v.Grip.DRAW_GAP + v.CARD_SIZE.x < limit
 	_check(hit_ok and v._hand_slots.size() == 20, "不同握法下 20 张牌逐一命中字印，包括两侧叠牌")
-	_check(uniform_ink, "最右列无覆盖时字印与其余牌等大")
+	_check(uniform_ink, "最左列无覆盖时字印与其余牌等大")
 	_check(bounds_ok, "极值组合下牌头、抬牌和新摸的牌均不遮挡牌表与明牌")
 	var first: Dictionary = v._hand_slots[0]
 	var point: Vector2 = first.rect.get_center()
@@ -729,6 +733,8 @@ func _check_draws(v) -> void:
 
 	for kind in ["chi", "peng"]:
 		v._demo_base()
+		if kind == "chi":
+			v.game.engine.rules = Rules.new(preload("res://rulesets/classic.tres"))
 		v.game.engine.current_seat = Rules.OPP2
 		v.game.hands[Rules.ME] = [0, 2, 3] if kind == "chi" else [1, 1, 3]
 		v.game.hands[Rules.OPP2] = [1]
@@ -794,9 +800,9 @@ func _check_claims(v) -> void:
 	v.game.hands[0] = [15, 15, 16, 17]
 	var opts: Array = SdrGame.claim_options(v.game.engine.claim_actions(Rules.ME, 15, Rules.OPP2))
 	v.game.pending_claim = {"from": Rules.OPP2, "tile": 15, "options": opts}
-	_check(v.game.hint_text() == "阿杰打出「八」  可碰、吃", "同时提示碰和吃")
-	v.game.pending_claim.options = ["hu", "peng", "chi"]
-	_check("可胡、碰、吃" in v.game.hint_text(), "可胡时仍展示其他选项")
+	_check(v.game.hint_text() == "阿杰打出「八」  可碰", "上家来牌也不吃")
+	v.game.pending_claim.options = ["hu", "peng", "gang"]
+	_check("可胡、抛、碰" in v.game.hint_text(), "可胡时仍展示其他选项")
 	v.game.pending_claim.options = SdrGame.claim_options(v.game.engine.claim_actions(Rules.ME, 15, Rules.OPP))
 	v.game.pending_claim.from = Rules.OPP
 	_check(v.game.hint_text() == "未央打出「八」  可碰", "下家打出的牌不提示吃")
@@ -806,7 +812,7 @@ func _check_claims(v) -> void:
 	var choices: Array[String] = []
 	var record := func(choice: String): choices.append(choice)
 	v.game.claim_made.connect(record)
-	for options in [["peng"], ["chi"], ["hu"], ["peng", "chi"], ["hu", "peng", "chi"]]:
+	for options in [["peng"], ["gang"], ["hu"], ["peng", "gang"], ["hu", "peng", "gang"]]:
 		choices.clear()
 		v.game._await_claim(15, Rules.OPP2, options)
 		await _frames(2)
@@ -859,6 +865,7 @@ func _check_p1(v) -> void:
 	_check(v.game.result.fan == 0 and v._hot.size() == 4, "流局展示零分，含返回房间的四个结算入口可用")
 	v._demo_base()
 	var hand := [0, 0, 0, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 23, 23]
+	v.game.engine.rules = Rules.new(Rules.DEFAULT, 4)
 	v.game.hands[Rules.OPP] = hand.slice(0, -1)
 	v.game.engine.phase = SdrGame.Phase.CLAIM
 	v.game.river.append(hand.back())
@@ -866,15 +873,22 @@ func _check_p1(v) -> void:
 		{"type": "pass", "seat": 2, "tile": hand.back()}]))
 	await _frames(2)
 	_check_bill(v, Rules.OPP)
-	_check(v.game.result.fan == -16.5 and v.game.result.threshold == 12, "闲家接胡的负分和起胡线正确")
+	_check(v.game.result.fan == -16 and v.game.result.threshold == 12, "闲家接胡的负分和起胡线正确")
 	var summary: String = v._share_text()
-	_check("我的得分 -16.5" in summary and "上上上 +9 胡" in summary and "孔乙己 +1.5 胡" in summary and "化三千 +1.5 胡" in summary, "分享文本和牌组计分一致")
+	_check("我的得分 -4 根" in summary and "上上上 +3 根" in summary and "孔乙己 +1 根" in summary and "折 16 胡" in summary and "翻精「乙」" in summary, "分享文本默认以根展示且计分一致")
+	v._use_roots = false
+	var hu_summary: String = v._share_text()
+	_check("我的得分 -16" in hu_summary and "上上上 +12 胡" in hu_summary and "孔乙己 +4 胡" in hu_summary and "折 4 根" in hu_summary and "翻精「乙」" in hu_summary, "切回胡单位后分享文本和牌组计分一致")
+	v._use_roots = true
 	v._demo_base()
-	v.game.hands[0] = [0, 0, 3, 3, 3, 6, 6, 6, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]
+	v.game.engine.rules = Rules.new(Rules.DEFAULT, 4)
+	v.game.hands[0] = [0, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]
+	v.game.melds[0] = [{"type": "peng", "tiles": [18, 18, 18]}]
 	v.game._present(v.game.engine.step([{"type": "self", "seat": 0}]))
 	await _frames(2)
 	var pair_cols: Array = v._result_columns(0)
-	_check(pair_cols.back().tiles == [0, 0] and pair_cols.back().hu == 4 and "上上 +4 胡" in v._share_text(), "精牌对子在结算和分享中按暗精计分")
+	_check(pair_cols.back().tiles == [0, 0] and pair_cols.back().hu == 8 and "上上 +2 根" in v._share_text()
+		and "共 4.5 根" in v._share_text(), "上上对子在结算和分享中计 2 根（8 胡）")
 	v._demo_base()
 	v.game.hands[0] = hand
 	v.game.my_turn = true

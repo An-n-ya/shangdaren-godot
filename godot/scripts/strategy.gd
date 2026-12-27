@@ -1,6 +1,6 @@
 extends RefCounted
 ## 只接收本座手牌、明组、未见张数和起胡线。弃牌从暗手转入牌河，未见数不变。
-enum Level { V1, V2 }
+enum Level { V1, V2, V3 }
 const UNREACHABLE := 2147483647
 var rules: Rules
 
@@ -156,6 +156,9 @@ func search(hand: Array, melds: Array, unseen: Array, threshold: int,
 
 ## 只在引擎提供的动作中选择。杠后等补摸，与过牌或弃牌后的状态比较，未见数不变。
 func decide(view: Dictionary, level := Level.V2) -> Dictionary:
+	var flipped: int = view.get("jing_tile", rules.jing_tile)
+	if flipped != rules.jing_tile:
+		rules = Rules.new(rules.config, flipped)
 	var options: Array = view.get("actions", [])
 	if options.is_empty():
 		return {}

@@ -1,0 +1,9 @@
+[package]
+name="sdr_bridge"
+version="0.1.0"
+edition="2024"
+[lib]
+crate-type=["cdylib"]
+[dependencies]
+sdr={path=".."}
+godot={version="0.5.6",default-features=false,features=["api-4-6"]}

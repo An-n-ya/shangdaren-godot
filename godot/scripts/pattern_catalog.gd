@@ -7,6 +7,7 @@ class Pattern:
 	var pairs: Array = []
 	var hu := 0.0
 	var base_hu := 0.0
+	var claim_mask := 0
 
 
 var patterns: Array[Pattern] = []
@@ -38,6 +39,9 @@ func _extend(config: RuleSet, atoms: Array, first: int, p: Pattern) -> void:
 			continue
 		var child := Pattern.new()
 		child.target = target
+		child.claim_mask = p.claim_mask
+		if atom.type != "seq":
+			child.claim_mask |= 1 << (atom.tiles[0] % 3)
 		child.groups = p.groups
 		child.pairs = p.pairs
 		if pair:

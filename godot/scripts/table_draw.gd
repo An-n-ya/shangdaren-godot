@@ -113,13 +113,13 @@ func draw_tile(rect: Rect2, tile: int, selected: bool = false, drawn: bool = fal
 
 ## 手牌与打出的长牌共用同一副字模，叠放时只显示露出的牌头。
 func draw_long_card(center: Vector2, size: Vector2, angle: float, tile: int, lift: float = 0.0,
-		selected: bool = false, drawn: bool = false) -> void:
-	draw_long_card_at(Transform2D(angle, center), size, tile, lift, selected, drawn)
+		selected: bool = false, drawn: bool = false, jing: bool = false) -> void:
+	draw_long_card_at(Transform2D(angle, center), size, tile, lift, selected, drawn, jing)
 
 
 ## 牌身与两端字印共用局部坐标。
 func draw_long_card_at(frame: Transform2D, size: Vector2, tile: int, lift: float = 0.0,
-		selected: bool = false, drawn: bool = false) -> void:
+		selected: bool = false, drawn: bool = false, jing: bool = false) -> void:
 	var w := size.x
 	var face := Rect2(-size * 0.5, size)
 	var radius := clampi(roundi(w * 0.07), 2, 6)
@@ -134,13 +134,19 @@ func draw_long_card_at(frame: Transform2D, size: Vector2, tile: int, lift: float
 		draw_style_box(shade, face)
 	rrect(face.grow(lift * 1.5), Color("08161048"), radius)
 	draw_set_transform_matrix(frame)
-	rrect(Rect2(face.position + Vector2(0, 2), size), Color("b9b5a7"), radius)
+	rrect(Rect2(face.position + Vector2(0, 2), size), Color("b8a074") if jing else Color("b9b5a7"), radius)
 	if selected:
 		rrect(face.grow(3), C_GOLD, radius + 2, Color("ac671c"), 1)
-	rrect(face, Color("fffcf3"), radius, Color("e2d9c6"), 1)
+	rrect(face, Color("f8ebd0") if jing else Color("fffcf3"), radius, Color("c89d54") if jing else Color("e2d9c6"), 1)
 	if w >= 36:
 		draw_texture_rect_region(PAPER, face.grow(-2), Rect2(370 + tile * 9, 184, w * 2, size.y * 2), Color(1, 1, 1, 0.16))
-		vgrad(face.grow(-2), Color(1, 1, 1, 0.22 + 0.26 * lift), Color(0.67, 0.52, 0.3, 0.045))
+		if jing:
+			vgrad(face.grow(-2), Color(0.98, 0.90, 0.65, 0.22), Color(0.76, 0.58, 0.26, 0.16))
+			rrect(face.grow(-4), Color.TRANSPARENT, maxi(1, radius - 2), Color("b8894088"), 1)
+		else:
+			vgrad(face.grow(-2), Color(1, 1, 1, 0.22 + 0.26 * lift), Color(0.67, 0.52, 0.3, 0.045))
+	elif jing:
+		vgrad(face.grow(-1), Color(0.98, 0.90, 0.65, 0.18), Color(0.76, 0.58, 0.26, 0.14))
 	if selected:
 		rrect(face, Color("ffcc4226"), radius, C_GOLD_DEEP, 2)
 	if drawn:
@@ -168,8 +174,8 @@ func _draw_card_stamp(frame: Transform2D, width: float, tile: int, alpha: float)
 			draw_circle(Vector2(-21 + i * 6, 9), 2, color)
 
 
-func draw_card_head(rect: Rect2, tile: int) -> void:
-	draw_long_card(rect.get_center(), rect.size, 0.0, tile)
+func draw_card_head(rect: Rect2, tile: int, jing: bool = false) -> void:
+	draw_long_card(rect.get_center(), rect.size, 0.0, tile, 0.0, false, false, jing)
 
 
 func draw_card_back(rect: Rect2) -> void:
@@ -201,12 +207,21 @@ func draw_lacquer_button(rect: Rect2, label: String, size: int, opacity := 1.0) 
 	txt_c(label, rect.get_center().x, rect.get_center().y + size * 0.34, size, Color("fff1ca") * tint, BRUSH)
 
 
-func draw_tray(wall: int, game_no: int, total: int) -> void:
-	var tray := TRAY_RECT.grow_individual(76, 4, 76, 4)
+func draw_tray(wall: int, game_no: int, total: int, jing_tile := -1) -> void:
+	var margin := 115 if jing_tile >= 0 else 76
+	var tray := TRAY_RECT.grow_individual(margin, 4, margin, 4)
 	rrect(tray.grow(3), Color("271b12"), 10, Color("845c38"), 2)
 	rrect(tray, Color("38271cf8"), 7, Color("d8b273"), 1)
-	for x in [514, 766]:
+	for x in [tray.position.x + 14, tray.end.x - 14]:
 		draw_circle(Vector2(x, tray.get_center().y), 3, Color("b18a52"))
+	if jing_tile >= 0:
+		draw_line(Vector2(594, 31), Vector2(594, 55), TRIM)
+		draw_line(Vector2(686, 31), Vector2(686, 55), TRIM)
+		txt_c("精", 616, 50, 17, Color("d8b273"))
+		draw_card_head(Rect2(636, 24, 30, 38), jing_tile, true)
+		txt_c("第 %d / %d 局" % [game_no, total], 535, 50, 19, C_CREAM)
+		txt_c("余 %d 张" % wall, 745, 50, 20, C_GOLD)
+		return
 	txt_c("第 %d / %d 局" % [game_no, total], 579, 50, 19, C_CREAM)
 	draw_line(Vector2(640, 31), Vector2(640, 55), TRIM)
 	txt_c("余 %d 张" % wall, 701, 50, 20, C_GOLD)

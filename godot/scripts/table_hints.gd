@@ -75,5 +75,7 @@ func waits(game: SdrGame, discard := -1) -> Dictionary:
 		elif win.hu < threshold:
 			out.short.append(item)
 		else:
+			if game.rules.config.flip_jing and game.rules.find_wins(hand + [t], melds, threshold, t) == null:
+				item.self_only = true
 			out.live.append(item)
 	return out

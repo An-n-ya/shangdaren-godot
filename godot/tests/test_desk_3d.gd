@@ -36,7 +36,9 @@ func _initialize() -> void:
 	await process_frame
 	check(desk.visible and desk._used == 43 and desk._top.visible and desk._top.transform.is_equal_approx(desk.deck_pose(24)),
 		"调整握法保留同一张桌和牌堆，明牌、手牌和弃牌均保留 3D 模型")
+	var prev_col := -1
 	var prev_layer := -1
+	var prev_col_base := 1 << 30
 	for i in view._hand_slots.size():
 		var slot: Dictionary = view._hand_slots[i]
 		var pose: Transform3D = desk._pool[desk._used - view._hand_slots.size() + i].transform
@@ -46,13 +48,41 @@ func _initialize() -> void:
 			var point: Vector2 = desk.CENTER + Vector2(local.x, -local.y) * desk.FOCAL / -local.z
 			var expected: Vector2 = slot.pose * Vector2(x * 30, slot.local_rect.position.y)
 			aligned = aligned and point.distance_to(expected) < .01
-		aligned = aligned and slot.layer > prev_layer
+		if slot.col == prev_col:
+			aligned = aligned and slot.layer > prev_layer
+		else:
+			aligned = aligned and slot.layer < prev_col_base
+			prev_col = slot.col
+			prev_col_base = slot.layer
 		prev_layer = slot.layer
-	check(aligned, "倾斜和重叠时牌头两角仍与点击区域对齐，遮挡顺序正确")
+	check(aligned, "倾斜和重叠时牌头两角仍与点击区域对齐，从右向左且列内由上而下叠放")
 	view._grip.values = Vector3i.ZERO
 	await process_frame
 	await process_frame
 	check(desk.visible and desk._used == 43, "切回平铺保留同一局所有牌")
+	view.game.engine.rules = Rules.new(Rules.DEFAULT, 4)
+	await process_frame
+	await process_frame
+	var jing_ok := true
+	var jing_hits := 0
+	var jing_mat: ShaderMaterial = null
+	for i in desk._used:
+		var mat := desk._pool[i].get_surface_override_material(0) as ShaderMaterial
+		var t: int = mat.get_shader_parameter("tile")
+		var on: bool = mat.get_shader_parameter("jing")
+		jing_ok = jing_ok and on == (t == 4)
+		if on:
+			jing_hits += 1
+			jing_mat = mat
+	check(jing_ok and jing_hits > 0 and desk._used == 43, "精牌通过牌面 shader 渲染状态，非精牌不受影响，桌面不额外摆放指示牌")
+	view._reduced_motion = true
+	await process_frame
+	var frozen_t: float = jing_mat.get_shader_parameter("seconds")
+	await process_frame
+	await process_frame
+	check(is_equal_approx(jing_mat.get_shader_parameter("seconds"), frozen_t), "减少动画时精牌流光同步静止")
+	view._reduced_motion = false
+	view.game.engine.rules = Rules.new(Rules.DEFAULT)
 	var seats := []
 	var tiles := []
 	for i in 39:
@@ -116,6 +146,7 @@ func _initialize() -> void:
 	await process_frame
 	check(view.screen == "table" and view.game.dealing and is_equal_approx(desk.eye.rotation_degrees.x, -55)
 		and not desk._titles[0].visible, "减少动画直接使用对局机位，不残留封面牌")
+	view._music.stop()
 	view.queue_free()
-	await process_frame
+	await create_timer(0.2).timeout
 	quit(1 if failed else 0)

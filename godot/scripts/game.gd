@@ -11,6 +11,7 @@ signal deal_prepared(opening_hand: Array[int])
 signal deal_made(seat: int, tile: int)
 
 const RoundEngine := preload("res://scripts/round_engine.gd")
+const NativeRound := preload("res://scripts/native_round.gd")
 const Phase := RoundEngine.Phase
 const Room := preload("res://scripts/room.gd")
 const Strategy := preload("res://scripts/strategy.gd")
@@ -29,12 +30,15 @@ const DEAL_FLIGHT := DEAL_INTERVAL * Rules.SEATS
 const ME := Rules.ME
 
 var sleep_scale := 1.0
+var policy := preload("res://scripts/mobile_policy.gd").new()
 var ai_level := Strategy.Level.V2
-var rules: Rules
+var rules: Rules:
+	get: return engine.rules
+var _table_rules: Rules
 var _strategy: Strategy
 var names := Room.NAMES.duplicate()
 var ids := Room.IDS.duplicate()
-var engine: RoundEngine
+var engine: NativeRound
 var hands: Array:
 	get: return engine.hands
 var melds: Array:
@@ -72,9 +76,10 @@ var _auto_discard := false
 
 
 func _init(source: RuleSet = Rules.DEFAULT) -> void:
-	rules = Rules.new(source)
+	_table_rules = Rules.new(source)
+	engine = NativeRound.new(_table_rules)
 	_strategy = Strategy.new(rules)
-	engine = RoundEngine.new(rules)
+	policy.setup(engine)
 
 
 func _process(delta: float) -> void:
@@ -100,6 +105,8 @@ func start(deck: Array = []) -> void:
 	if not engine.start(deck):
 		push_error("指定牌序与本桌牌组不符")
 		return
+	_strategy.rules = rules
+	policy.attach(engine)
 	_run_id += 1
 	var rid := _run_id
 	running = true
@@ -152,7 +159,8 @@ func next_game() -> void:
 
 
 func stop_to_ready() -> void:
-	engine = RoundEngine.new(rules)
+	engine = NativeRound.new(_table_rules)
+	_strategy.rules = rules
 	focus = null
 	_run_id += 1
 	running = false
@@ -177,7 +185,34 @@ func unseen_counts(seat: int = ME) -> Array[int]:
 
 
 func _ai_action(seat: int) -> Dictionary:
-	return _strategy.decide(engine.decision_for(seat), ai_level)
+	return strategy_action(seat, ai_level)
+
+
+func strategy_action(seat: int, level: Strategy.Level) -> Dictionary:
+	var actions := engine.legal_actions(seat)
+	if actions.is_empty():
+		return {}
+	var allowed := PackedInt32Array()
+	for i in actions.size():
+		if seat == ME and pending_claim != null and actions[i].type != "pass" and actions[i].type not in pending_claim.options:
+			continue
+		allowed.append(i)
+	if allowed.size() == 1:
+		return actions[allowed[0]]
+	if engine.has_native_state():
+		if level == Strategy.Level.V3 and policy.available():
+			var idx: int = engine.backend.predict(seat, allowed)
+			if idx in allowed:
+				return actions[idx]
+			policy.failed = true
+		var choice: int = engine.backend.decide(seat, level != Strategy.Level.V1)
+		if choice in allowed:
+			return actions[choice]
+	var view := engine.decision_for(seat)
+	view.actions = []
+	for i in allowed:
+		view.actions.append(actions[i])
+	return _strategy.decide(view, Strategy.Level.V1 if level == Strategy.Level.V1 else Strategy.Level.V2)
 
 
 func tap_card(index: int) -> void:
@@ -250,14 +285,15 @@ func hint_text() -> String:
 		if "hu" in w.options:
 			actions.append("胡")
 		if "gang" in w.options:
-			actions.append("杠")
+			actions.append("抛" if rules.config.flip_jing else "杠")
 		if "peng" in w.options:
 			actions.append("碰")
 		if "chi" in w.options:
 			actions.append("吃")
 		return "%s打出「%s」  可%s" % [names[w.from], Rules.char_of(w.tile), "、".join(actions)]
 	if not turn_gangs.is_empty():
-		return "可自摸或杠" if can_self_hu else "可杠，也可直接出牌"
+		var verb := "抛" if rules.config.flip_jing else "杠"
+		return "可自摸或" + verb if can_self_hu else "可" + verb + "，也可直接出牌"
 	if can_self_hu:
 		return "可自摸胡牌"
 	if my_turn:

@@ -37,6 +37,7 @@ func ids(chars: String) -> Array:
 
 func fixture(chars: String, exposed: Array = []) -> void:
 	v._demo_base()
+	v.game.engine.rules = Rules.new(Rules.DEFAULT, 4)
 	v.game.river.clear()
 	v.game.hands[0] = ids(chars)
 	v.game.hands[0].sort()
@@ -90,6 +91,11 @@ func preferences() -> void:
 	v._handle_tap(Vector2(800, 415))
 	await frames()
 	check(v._music.stream_paused, "背景音乐可单独暂停")
+	check(v._use_roots, "默认以根为单位显示")
+	v._handle_tap(v.UNIT_TOGGLE_POS + Vector2(8, 0))
+	await frames()
+	check(not v._use_roots, "设置开关可切换为按胡显示")
+	v._use_roots = true
 	v._music_enabled = true
 	v._sounds.enabled = true
 	v._assist = true
@@ -98,6 +104,8 @@ func preferences() -> void:
 	v._load_preferences()
 	check(not v._sounds.enabled and not v._assist and v._reduced_motion and v._show_counts, "重载保留开关和牌表选择")
 	check(v._music.stream_paused, "重载保留背景音乐开关")
+	check(not v._use_roots, "重载保留胡/根单位切换")
+	v._use_roots = true
 	v._music_enabled = true
 	DirAccess.remove_absolute(path)
 	v._preferences_path = ""
@@ -157,16 +165,16 @@ func claims() -> void:
 		v.game._await_claim(15, 2, options)
 		await frames()
 		var data: Dictionary = v._hints.claims(v.game)
-		check(data.peng.hu == 7.5 and data.peng.delta == 0.5 and data.chi.hu == 5.5 and data.chi.delta == -1.5,
-			"吃碰预览按整体重新计分，扣除拆暗句损失")
+		check(data.peng.hu == 10 and data.peng.delta == 2 and not data.has("chi"),
+			"碰牌预览按整体重新计分，不显示吃")
 		var peng: Vector2 = v._action_hits.peng.get_center()
-		var chi: Vector2 = v._action_hits.chi.get_center()
+		check(not v._action_hits.has("chi"), "有搭子也不显示吃牌按钮")
 		v._on_pointer_move(peng)
 		await frames()
 		check(marked_tiles() == [15, 15], "悬停碰只亮两个八")
-		v._on_pointer_down(chi)
+		v._on_pointer_down(peng)
 		await frames()
-		check(marked_tiles() == [16, 17] and v.game.pending_claim != null, "按住吃预览九、子")
+		check(marked_tiles() == [15, 15] and v.game.pending_claim != null, "按住碰预览两个八")
 		v._on_pointer_up(Vector2(80, 290))
 		check(v.game.pending_claim != null and v.game.hands[0] == before and v.game.melds[0].size() == 1,
 			"滑出取消，试算不改变真实牌局")
@@ -188,7 +196,7 @@ func claims() -> void:
 func gangs() -> void:
 	for values in [Vector3i.ZERO, Vector3i(60, 80, 90)]:
 		v._grip.values = values
-		fixture("孔孔孔化化化七十士尔小生八九子佳作仁礼")
+		fixture("孔孔孔化化化七十士尔小生八九子上大人礼")
 		v.game.engine.river_seats.clear()
 		v.game.engine.current_seat = 2
 		v.game.hands[2] = [3]
@@ -196,12 +204,12 @@ func gangs() -> void:
 		v.game._present(v.game.engine.step([{"type": "discard", "seat": 2, "tile": 3}]))
 		v.game._run_game(v.game._run_id)
 		await frames()
-		check(v._action_hits.has("gang") and "可杠、碰" in v.game.hint_text(), "接杠和碰可同时选择")
+		check(v._action_hits.has("gang") and "可抛、碰" in v.game.hint_text(), "接杠和碰可同时选择")
 		var point: Vector2 = v._action_hits.gang.get_center()
 		v._on_pointer_down(point)
 		await frames()
-		check(marked_tiles() == [3, 3, 3] and v._hints.claims(v.game).gang.delta == 1,
-			"杠预览只亮三张孔，扣除暗克后净增一胡")
+		check(marked_tiles() == [3, 3, 3] and v._hints.claims(v.game).gang.delta == 2,
+			"杠预览只亮三张孔，扣除暗克后净增两胡")
 		v._on_pointer_up(point)
 		await frames()
 		check(v._fx.kind == "claim" and v._fx.items.size() == 4
@@ -216,7 +224,7 @@ func gangs() -> void:
 		v.game.declare_self_hu()
 		await frames()
 		v._skip_score()
-		check(v._score_total() == 13 and "孔孔孔孔 +4 胡" in v._share_text(), "结算和分享均按一组四胡计算")
+		check(v._score_total() == 14 and "孔孔孔孔 +1.5 根" in v._share_text(), "明抛按一组 1.5 根（6 胡）计算")
 
 	fixture("孔孔孔孔化化化化七")
 	v.game.engine.wall_tiles = [23]
@@ -235,12 +243,7 @@ func gangs() -> void:
 	v.game.engine.wall_tiles = [23]
 	v.game._run_game(v.game._run_id)
 	await frames()
-	var add: Vector2 = v._action_hits[v.game.turn_gangs.keys()[0]].get_center()
-	v._on_pointer_down(add)
-	v._on_pointer_up(add)
-	await frames()
-	check(v._fx.mi == 0 and v._fx.first == 3 and v._fx.items.size() == 1
-		and v.game.melds[0].size() == 2, "补杠只向原明克飞入一张")
+	check(v.game.turn_gangs.is_empty() and v._can_discard_hand(), "碰过的牌摸到第四张也不显示补抛")
 
 
 func marked_tiles() -> Array:
@@ -252,7 +255,7 @@ func marked_tiles() -> Array:
 
 func waits() -> void:
 	for low in [false, true]:
-		var hand := "上大人尔小生八子佳礼礼" if low else "上大人孔乙己七十士尔小生八子佳礼礼"
+		var hand := "上大人尔小生八子佳礼礼" if low else "上大人孔乙己七七七尔小生八子佳礼礼"
 		fixture(hand, ["化三千", "孔乙己", "七十士"] if low else ["化三千"])
 		v.game.river.assign([16, 16])
 		v.game.my_turn = true
@@ -263,10 +266,10 @@ func waits() -> void:
 		check(v._match_tile == 18, "悬停命中佳")
 		var report: Dictionary = v._hints.waits(v.game, 18)
 		if low:
-			check(report.live.is_empty() and report.short[0].hu == 10.5 and "还差 1.5" in v._turn_hint(), "三明句来九不足 12 胡")
+			check(report.live.is_empty() and report.short[0].hu == 8 and "还差 1 根" in v._turn_hint(), "三明句来九不足 3 根（12 胡）")
 		else:
-			check(report.live.size() == 1 and report.live[0] == {"tile": 16, "hu": 13.5, "count": 2}
-				and "听「九」" in v._turn_hint() and "未见 2 张" in v._turn_hint(), "拟打佳后听九，未见数含对手暗手")
+			check(report.live.size() == 1 and report.live[0] == {"tile": 16, "hu": 12.0, "count": 2, "self_only": true}
+				and "自摸听「九」" in v._turn_hint() and "未见 2 张" in v._turn_hint(), "拟打佳后听九，未见数含对手暗手")
 		var hint: String = v._turn_hint()
 		v.game.hands[1] = [16, 16]
 		v._hints.reset()
@@ -281,7 +284,10 @@ func waits() -> void:
 	fixture("上大人尔小生八九子礼礼", ["化三千", "孔乙己", "七十士"])
 	v.game.my_turn = true
 	await frames()
-	check("牌型已齐" in v._turn_hint() and "还差 1.5" in v._turn_hint(), "摸到九仍未达门槛时解释原因")
+	check("牌型已齐" in v._turn_hint() and "还差 1 根" in v._turn_hint(), "摸到九仍未达门槛时以根提示差额")
+	v._use_roots = false
+	check("牌型已齐" in v._turn_hint() and "还差 4 胡" in v._turn_hint(), "切换按胡后以胡提示差额")
+	v._use_roots = true
 
 
 func movement() -> void:
@@ -330,7 +336,7 @@ func discard_sounds() -> void:
 func scoring() -> void:
 	for reduce in [false, true]:
 		v._reduced_motion = reduce
-		fixture("上大人孔乙己七十士尔小生八九子礼礼", ["化三千"])
+		fixture("上大人孔乙己七七七尔小生八九子礼礼", ["化三千"])
 		v.game.focus = {"kind": "draw", "tile": 16, "seat": 0, "seq": 348}
 		v.game._present(v.game.engine.step([{"seat": 0, "type": "self"}]))
 		await frames()
@@ -341,7 +347,7 @@ func scoring() -> void:
 			for i in 7:
 				v._score_start = v._time - v.SCORE_START - i * v.SCORE_STEP - 0.01
 				v._tick_score()
-				check(v._scored == i + 1 and v._score_total() == [7.5, 9, 9, 10.5, 12, 13.5, 13.5][i],
+				check(v._scored == i + 1 and v._score_total() == [4, 8, 8, 12, 12, 12, 12][i],
 					"计分第 %d 列，零胡明句和对子也保留" % (i + 1))
 			v._score_start = v._time - v._seal_time() - 0.01
 			v._tick_score()

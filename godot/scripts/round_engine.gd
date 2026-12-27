@@ -38,6 +38,9 @@ func start(deck: Array = []) -> bool:
 			for _copy in rules.config.copies_per_tile:
 				wall_tiles.append(t)
 		wall_tiles.shuffle()
+	# 牌墙底张翻精，仍参与正常摸牌。独立规则表让旧分支保留原精字。
+	if rules.config.flip_jing:
+		rules = Rules.new(rules.config, wall_tiles[0])
 	result = null
 	current_seat = Rules.ME
 	_dealt = 0
@@ -86,7 +89,7 @@ func unseen_counts(seat: int) -> Array[int]:
 
 func win_for(seat: int, tile := -1) -> Variant:
 	var hand: Array = hands[seat] if tile < 0 else hands[seat] + [tile]
-	return rules.find_wins(hand, melds[seat], rules.threshold(seat))
+	return rules.find_wins(hand, melds[seat], rules.threshold(seat), tile)
 
 
 func claim_actions(seat: int, tile: int, from_seat: int) -> Array:
@@ -126,6 +129,8 @@ func _turn_gangs(seat: int) -> Array:
 			counts[tile] = counts.get(tile, 0) + 1
 			if counts[tile] == 4:
 				options.append({"type": "gang", "seat": seat, "tile": tile, "mode": "concealed"})
+	if not rules.config.allow_added_gang:
+		return options
 	for i in groups.size():
 		var group: Dictionary = groups[i]
 		if group.type == Rules.MELD_PENG and group.tiles[0] in hand:
@@ -189,7 +194,7 @@ func decision_for(seat: int) -> Dictionary:
 		return {}
 	return {"actions": legal_actions(seat), "hand": hands[seat].duplicate(),
 		"melds": melds[seat].duplicate(true), "unseen": unseen_counts(seat),
-		"threshold": rules.threshold(seat)}
+		"threshold": rules.threshold(seat), "jing_tile": rules.jing_tile}
 
 
 func _draw(seat: int) -> int:
@@ -204,7 +209,9 @@ func _finish(seat := -1, self_draw := false) -> Dictionary:
 	var win: Variant = null if draw else win_for(seat, -1 if self_draw else river.back())
 	var hu: float = 0.0 if draw else win.hu
 	result = {"draw": draw, "win": win, "hu": hu, "threshold": rules.threshold(Rules.ME if draw else seat),
-		"fan": hu if seat == Rules.ME else -hu, "winner_seat": seat, "self_draw": self_draw}
+		"jing_tile": rules.jing_tile, "fan": hu if seat == Rules.ME else -hu, "winner_seat": seat, "self_draw": self_draw}
+	if rules.config.flip_jing:
+		result.roots = hu / 4.0
 	phase = Phase.FINISHED
 	return {"kind": "finished", "seat": seat}
 

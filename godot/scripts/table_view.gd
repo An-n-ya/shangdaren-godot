@@ -13,6 +13,7 @@ var _hot: Array = []
 var _show_counts := false
 var _assist := true
 var _reduced_motion := false
+var _use_roots := true
 var _hints := preload("res://scripts/table_hints.gd").new()
 var _sounds := preload("res://scripts/table_sounds.gd").new()
 var _music := AudioStreamPlayer.new()
@@ -111,8 +112,15 @@ const GRIP_DONE := Rect2(876, 53, 100, 44)
 const GRIP_TRACK := Rect2(510, 139, 348, 0)
 const GRIP_ROWS := [["手牌弧度", "平直", "弯曲"], ["列内紧凑度", "宽松", "紧凑"], ["列间覆盖度", "分开", "重叠"]]
 const SAMPLE_HAND := [[0, 1, 2], [3, 4, 5], [6, 7, 8], [9, 9, 9, 9], [12, 13, 14], [15, 16], [18, 20]]
-const AI_V1 := Rect2(608, 341, 101, 40)
-const AI_V2 := Rect2(709, 341, 101, 40)
+const AI_V1 := Rect2(550, 341, 92, 40)
+const AI_V3 := Rect2(734, 341, 92, 40)
+const UNIT_TOGGLE_POS := Vector2(452, 94)
+var _coach := 0
+var _suggestion := ""
+var _suggested_tile := -1
+var _coach_key := []
+var _choosing_model := false
+const AI_V2 := Rect2(642, 341, 92, 40)
 
 var _hand_cols: Array = []
 var _hand_slots: Array = []
@@ -126,21 +134,32 @@ var _desk := preload("res://scripts/desk_3d.gd").new()
 
 
 func _load_preferences() -> void:
+	if OS.has_feature("sdr_v3") and game.policy.available():
+		game.ai_level = SdrGame.Strategy.Level.V3
+		_coach = 2
 	var config := ConfigFile.new()
 	if not _preferences_path.is_empty() and config.load(_preferences_path) == OK:
 		_show_counts = config.get_value("table", "counts", false)
 		_assist = config.get_value("table", "assist", true)
 		_reduced_motion = config.get_value("table", "reduce", false)
+		_use_roots = config.get_value("table", "roots", true)
 		_sounds.enabled = config.get_value("table", "sound", true)
 		_music_enabled = config.get_value("table", "music", _sounds.enabled)
 		_vibrate = config.get_value("table", "vibrate", true)
 		_colorblind = config.get_value("table", "marks", false)
 		_grip.load_config(config)
-		if config.get_value("ai", "level", "V2") == "V1":
-			game.ai_level = SdrGame.Strategy.Level.V1
+		var level: String = config.get_value("ai", "level", SdrGame.Strategy.Level.keys()[game.ai_level])
+		if level in SdrGame.Strategy.Level:
+			game.ai_level = SdrGame.Strategy.Level[level]
+		_coach = clampi(config.get_value("ai", "coach", _coach), 0, 2)
+	if not game.policy.available() and game.ai_level == SdrGame.Strategy.Level.V3:
+		game.ai_level = SdrGame.Strategy.Level.V2
 
 
 func _set_strategy(level: SdrGame.Strategy.Level) -> void:
+	if level == SdrGame.Strategy.Level.V3 and not game.policy.available():
+		_toast_msg("V3 不可用，请检查规则与模型")
+		return
 	game.ai_level = level
 	_save_preferences()
 
@@ -152,11 +171,13 @@ func _save_preferences() -> void:
 	config.set_value("table", "counts", _show_counts)
 	config.set_value("table", "assist", _assist)
 	config.set_value("table", "reduce", _reduced_motion)
+	config.set_value("table", "roots", _use_roots)
 	config.set_value("table", "sound", _sounds.enabled)
 	config.set_value("table", "music", _music_enabled)
 	config.set_value("table", "vibrate", _vibrate)
 	config.set_value("table", "marks", _colorblind)
 	_grip.save_config(config)
+	config.set_value("ai", "coach", _coach)
 	config.set_value("ai", "level", SdrGame.Strategy.Level.keys()[game.ai_level])
 	if config.save(_preferences_path) != OK:
 		_toast_msg("设置仅本次生效")
@@ -169,7 +190,7 @@ func _ready() -> void:
 	var demo := _argument("--demo=")
 	# 录屏用固定牌例依赖六组一对。真实发牌、规则速查等仍读取场景配置。
 	var fixture := demo in ["discard", "peng", "claim", "draw", "selfhu", "stalemate", "result", "lose"]
-	game = SdrGame.new(RuleSet.new() if fixture else rule_set)
+	game = SdrGame.new(preload("res://rulesets/classic.tres") if fixture else rule_set)
 	_load_preferences()
 	_music.stream = preload("res://assets/audio/qingjiang.wav")
 	_music.volume_db = -23.0
@@ -406,13 +427,15 @@ func _can_discard_hand() -> bool:
 
 
 func _hand_slot_at(pos: Vector2) -> Dictionary:
-	for i in range(_hand_slots.size() - 1, -1, -1):
-		var s: Dictionary = _hand_slots[i]
+	var best: Dictionary = {}
+	var best_layer := -1
+	for s: Dictionary in _hand_slots:
 		var frame: Transform2D = s.pose
 		var r: Rect2 = s.hit_rect
-		if r.has_point(frame.affine_inverse() * pos):
-			return s
-	return {}
+		if r.has_point(frame.affine_inverse() * pos) and s.layer >= best_layer:
+			best = s
+			best_layer = s.layer
+	return best
 
 
 func _on_pointer_down(pos: Vector2) -> void:
@@ -704,7 +727,7 @@ func _draw() -> void:
 	var camera := ROOM_CAMERA * smoothstep(0.0, 1.0, create)
 	_enter = _desk.frame_table(lerpf(camera, 1.0, smoothstep(0.0, 1.0, opening)))
 	_night.update_scene(1.0 - _enter, _scene_time)
-	_desk.begin_frame(_colorblind)
+	_desk.begin_frame(_colorblind, game.rules.jing_mask() if in_game else 0, _scene_time)
 	_desk.show_deck(game.wall if in_game else _full_deck(), create < 1.0 and not _editing_grip, create, _scene_time)
 	if in_game:
 		_desk.sync_river(game.river, game.engine.river_seats, game.game_no)
@@ -713,6 +736,7 @@ func _draw() -> void:
 			_focus_seq_seen = game.focus.seq
 			_focus_t = _time
 			_build_fx()
+		_update_coach()
 		_prepare_marks()
 		_draw_table_panels()
 		_draw_river()
@@ -767,7 +791,7 @@ func _draw() -> void:
 func _draw_table_panels(enter := 1.0, portraits := true) -> void:
 	var remaining := 1.0 - enter
 	draw_set_transform(Vector2.UP * 80 * remaining)
-	draw_tray(game.wall if screen == "table" else _full_deck(), game.game_no, game.rules.config.games_per_room)
+	draw_tray(game.wall if screen == "table" else _full_deck(), game.game_no, game.rules.config.games_per_room, game.rules.jing_tile if screen == "table" else -1)
 	draw_set_transform(Vector2.DOWN * 86 * remaining)
 	_draw_player(Rules.ME, SELF_RECT, portraits)
 	draw_set_transform(Vector2.RIGHT * 190 * remaining)
@@ -809,7 +833,7 @@ func _draw_player(seat: int, av: Rect2, portrait: bool) -> void:
 		if game.dealing:
 			shown = _deal_order.slice(0, shown.size())
 		var hu: float = game.rules.analyze(shown, game.melds[seat]).hu
-		txt("%s / %d 胡" % [_hu_text(hu), game.threshold(seat)], x, panel.position.y + 47, 15, C_GOLD)
+		txt("%s / %s %s" % [_score_text(hu), _score_text(game.threshold(seat)), _unit_name()], x, panel.position.y + 47, 15, C_GOLD)
 	else:
 		txt("明组  %d" % game.melds[seat].size(), x, panel.position.y + 47, 15, Color("ced9c2"))
 	if active and not game.can_self_hu and game.pending_claim == null and game.turn_remaining > 0:
@@ -911,13 +935,16 @@ func _draw_counts() -> void:
 	for col in [1, 2]:
 		draw_rect(Rect2(_count_rect(col).position, Vector2(1, grid.size.y)), Color("ddc99b36"))
 	for tile in counts.size():
+		var is_jing := game.rules.is_jing(tile)
 		if tile == _match_tile:
 			rrect(_count_rect(tile).grow(-1), Color("98662393"), 5, C_GOLD, 1)
+		elif is_jing:
+			rrect(_count_rect(tile).grow(-1), Color("c69c5228"), 5, Color("d8b26a78"), 1)
 		var c := _count_rect(tile).get_center()
 		var ink := Color("ffac91") if Rules.is_red(tile) else C_CREAM
 		var exhausted := counts[tile] == 0
 		var muted := Color("90a89e")
-		txt_c(Rules.char_of(tile), c.x - 12, c.y + 7, 21, muted if exhausted else ink, BRUSH)
+		txt_c(Rules.char_of(tile), c.x - 12, c.y + 7, 21, muted if exhausted else (C_GOLD if is_jing else ink), BRUSH)
 		txt_c(str(counts[tile]), c.x + 14, c.y + 7, 20, muted if exhausted else C_GOLD)
 
 
@@ -927,17 +954,18 @@ func _wait_text(discard: int) -> String:
 	if not live.is_empty():
 		var words := PackedStringArray()
 		for item in live:
-			words.append("%s ×%d" % [Rules.char_of(item.tile), item.count])
+			words.append("%s%s ×%d" % [Rules.char_of(item.tile), "（自摸）" if item.get("self_only", false) else "", item.count])
 		if live.size() == 1:
-			return "听「%s」　·　未见 %d 张" % [Rules.char_of(live[0].tile), live[0].count]
+			var mode := "自摸听" if live[0].get("self_only", false) else "听"
+			return "%s「%s」　·　未见 %d 张" % [mode, Rules.char_of(live[0].tile), live[0].count]
 		return "听牌　·　未见 " + "　".join(words)
 	if not report.short.is_empty():
 		var best: Dictionary = report.short[0]
 		for item in report.short:
 			if item.hu > best.hu:
 				best = item
-		return "来「%s」仅 %s 胡，还差 %s 胡" % [Rules.char_of(best.tile), _hu_text(best.hu),
-			_hu_text(game.threshold(Rules.ME) - best.hu)]
+		return "来「%s」仅 %s，还差 %s" % [Rules.char_of(best.tile), _qty_text(best.hu),
+			_qty_text(game.threshold(Rules.ME) - best.hu)]
 	if not report.spent.is_empty():
 		return "可补齐的牌已全部见过"
 	return ""
@@ -956,9 +984,9 @@ func _turn_hint() -> String:
 				return "打「%s」　%s" % [Rules.char_of(_match_tile), wait]
 		var shape = _hints.shape(game)
 		if shape != null and shape.hu < limit:
-			return "牌型已齐　·　%s 胡，还差 %s 胡" % [_hu_text(shape.hu), _hu_text(limit - shape.hu)]
+			return "牌型已齐　·　%s，还差 %s" % [_qty_text(shape.hu), _qty_text(limit - shape.hu)]
 		if game.rules.analyze(hand, melds).hu >= limit and shape == null:
-			return "胡息已够　·　牌型未齐"
+			return "%s已够　·　牌型未齐" % ("根数" if _use_roots else "胡息")
 		return "请出牌"
 	return _wait_text(-1)
 
@@ -977,8 +1005,13 @@ func _draw_hint() -> void:
 	if response and _assist and not _hover_action.is_empty():
 		var estimate: Dictionary = _hints.claims(game).get(_hover_action, {})
 		if not estimate.is_empty():
-			var verb: String = {"chi": "吃", "peng": "碰"}.get(_hover_action, "杠")
-			line += "　·　%s后 %s 胡" % [verb, _hu_text(estimate.hu)]
+			var verb: String = {"chi": "吃", "peng": "碰"}.get(_hover_action, _gang_name())
+			line += "　·　%s后 %s" % [verb, _qty_text(estimate.hu)]
+	if not _suggestion.is_empty() and _hover_action.is_empty():
+		if response:
+			line += "　·　" + _suggestion
+		elif _match_tile < 0 or line == "请出牌" or line.is_empty():
+			line = _suggestion
 	var size := 19
 	while size > 13 and tw(line, size) > 735:
 		size -= 1
@@ -1152,7 +1185,7 @@ func _draw_hand() -> void:
 				hit_rect.size.y = CARD_SIZE.y
 			var slot := {"tile": tile, "rect": rect, "pull_rect": pull_rect, "hit_rect": hit_rect,
 				"local_rect": local, "col": ci, "row": row, "index": idx,
-				"layer": ci * Grip.ROWS + row, "stamp": layout.stamp,
+				"layer": (cols.size() - 1 - ci) * Grip.ROWS + row, "stamp": layout.stamp,
 				"pose": pose, "selected": row == selected_row, "drawn": false}
 			_hand_slots.append(slot)
 			if idx == joining:
@@ -1217,7 +1250,7 @@ func _draw_hand_column(pile: Array[Dictionary], bottom: float, show_body: bool) 
 		if slot.selected:
 			offset = 0.0
 		pose = pose.translated_local(Vector2(0, offset))
-		var marked: bool = _claim_marks.has(slot.index) or _match_tile == slot.tile
+		var marked: bool = _claim_marks.has(slot.index) or _match_tile == slot.tile or slot.tile == _suggested_tile
 		var related: bool = _assist and _match_tile >= 0 and Rules.round_of(slot.tile) == Rules.round_of(_match_tile)
 		var accent := 3 if slot.selected else (2 if marked else (1 if related else 0))
 		var rect := Rect2(pose * face.get_center() - face.size * 0.5, face.size)
@@ -1294,7 +1327,7 @@ func _draw_actions() -> void:
 		return
 	var remaining := game.turn_remaining if self_draw else game.claim_remaining
 	var duration := SdrGame.TURN_TIME if self_draw else SdrGame.CLAIM_TIME
-	var label := {"hu": "胡", "self": "自摸", "gang": "杠", "peng": "碰", "chi": "吃", "pass": "过"}
+	var label := {"hu": "胡", "self": "自摸", "gang": _gang_name(), "peng": "碰", "chi": "吃", "pass": "过"}
 	var colors := {"hu": "ae301c", "self": "ae301c", "gang": "854724", "peng": "145253", "chi": "316444", "pass": "574735"}
 	for i in items.size():
 		var action: String = items[i]
@@ -1322,14 +1355,14 @@ func _draw_actions() -> void:
 			var tile: int = gang.tile if self_draw else game.pending_claim.tile
 			var preview := Rules.round_name(tile) if kind == "chi" else Rules.char_of(tile).repeat(3)
 			if kind == "gang":
-				var prefix := "暗杠" if gang.get("mode") == "concealed" else "补杠"
+				var prefix := "暗" + _gang_name() if gang.get("mode") == "concealed" else "补杠"
 				preview = prefix + Rules.char_of(tile) if self_draw else Rules.char_of(tile).repeat(4)
 			txt_c(preview, c.x, c.y + 61, 17, C_CREAM)
 			if _assist:
 				var estimate: Dictionary = _hints.claims(game).get(action, {})
 				if not estimate.is_empty():
 					var delta_color := C_GOLD if estimate.delta >= 0 else Color("ffbe9c")
-					txt_c("%s 胡" % _signed_hu_text(estimate.delta), c.x, c.y - 51, 17, delta_color)
+					txt_c(_signed_qty_text(estimate.delta), c.x, c.y - 51, 17, delta_color)
 		# 动画只改变绘制大小，触控区域和过牌按钮位置始终固定。
 		var hit := Rect2(c - Vector2(39, 39), Vector2(78, 78))
 		_action_hits[action] = hit
@@ -1483,8 +1516,8 @@ func _draw_room(reveal: float, opening: float) -> void:
 	var tint := Color(1, 1, 1, alpha)
 	vgrad(Rect2(0, 0, 1280, 310), Color("041426bc") * tint, Color("04142600"))
 	vgrad(Rect2(0, 370, 1280, 350), Color("04152100"), Color("031920ad") * tint)
-	var detail := "三人绍胡   ·   %d 局   ·   庄 %d 胡   闲 %d 胡" % [
-		game.rules.config.games_per_room, game.threshold(Rules.ME), game.threshold(Rules.OPP)]
+	var detail := "三人绍胡   ·   %d 局   ·   庄 %s   闲 %s" % [
+		game.rules.config.games_per_room, _qty_text(game.threshold(Rules.ME)), _qty_text(game.threshold(Rules.OPP))]
 	var title := "清江茶室"
 	if waiting or matched:
 		title = "匹配成功" if matched else "正在匹配"
@@ -1572,7 +1605,7 @@ func _draw_grip_sample() -> void:
 		for row in col.size():
 			var local := _grip.head(layout.area, row, col.size(), -1, 0)
 			var rect := Rect2(frame * local.get_center() - local.size * 0.5, local.size)
-			var world := _desk.in_hand(rect, ci * Grip.ROWS + row, frame.get_rotation())
+			var world := _desk.in_hand(rect, (SAMPLE_HAND.size() - 1 - ci) * Grip.ROWS + row, frame.get_rotation())
 			_desk.card(col[row], world, 0, false, true, layout.stamp)
 
 
@@ -1609,13 +1642,80 @@ func _draw_grip_editor() -> void:
 		draw_circle(thumb, 5, Color("8a5724"))
 
 
+func _choose_coach(mode: int) -> void:
+	if mode != 0 and not game.policy.available():
+		_toast_msg("需使用匹配当前规则的模型")
+		return
+	_coach = mode
+	_save_preferences()
+
+
+func _action_text(a: Dictionary) -> String:
+	if a.is_empty():
+		return ""
+	var label: String = {"discard":"打", "chi":"吃", "peng":"碰", "gang":_gang_name(), "hu":"胡", "pass":"过", "self":"自摸"}[a.type]
+	return label + ("「%s」" % Rules.char_of(a.tile) if a.has("tile") and a.type != "pass" else "")
+
+
+func _update_coach() -> void:
+	if _coach == 0 or not game.policy.available() or game.result != null or game.dealing or not game.running \
+			or (not game.my_turn and game.pending_claim == null) or not game.engine.has_native_state():
+		_suggestion = ""
+		_suggested_tile = -1
+		_coach_key.clear()
+		return
+	var key := [game.game_no, game._focus_seq, game.claim_seq, game.engine.phase, _coach]
+	if key == _coach_key:
+		return
+	_coach_key = key
+	var a := game.strategy_action(0, SdrGame.Strategy.Level.V3)
+	if a.is_empty() or not game.policy.available():
+		return
+	_suggested_tile = a.tile if a.type == "discard" else -1
+	_suggestion = "V3  " + _action_text(a)
+	if _coach == 2:
+		var b := game.strategy_action(0, SdrGame.Strategy.Level.V2)
+		_suggestion += "　│　V2  " + _action_text(b)
+
+
+func _apply_model(path: String) -> void:
+	if not game.policy.replace(path):
+		_toast_msg("文件无效或规则不匹配，已保留原模型")
+		return
+	if game.engine.has_native_state():
+		game.policy.attach(game.engine)
+	_coach_key.clear()
+	_toast_msg("已切换到 SDRNet v%d" % game.policy.version)
+
+
+func _picked_model(ok: bool, paths: PackedStringArray, _filter: int) -> void:
+	_choosing_model = false
+	game.set_process(true)
+	if ok and not paths.is_empty():
+		_apply_model(paths[0])
+
+
+func _import_model() -> void:
+	if _choosing_model:
+		return
+	_choosing_model = true
+	game.set_process(false)
+	var error := DisplayServer.file_dialog_show("选择 .sdr 模型", "", "", false,
+		DisplayServer.FILE_DIALOG_MODE_OPEN_FILE, PackedStringArray(["*.*;SDR 模型"]), _picked_model)
+	if error != OK:
+		_picked_model(false, PackedStringArray(), 0)
+		_toast_msg("设备不支持系统文件选择器")
+
+
 func _draw_settings() -> void:
 	_hot.clear()
 	draw_rect(Rect2(0, 0, 1280, 720), Color(0, 0, 0, 0.45))
-	var panel_height := 570 if screen == "table" else 512
-	rrect(Rect2(420, 54, 440, panel_height), Color("102a26"), 16, C_GOLD_DEEP, 2)
-	rrect(Rect2(420, 54, 440, 54), Color("1c4039"), 16)
-	txt_c("设置", 640, 90, 21, C_CREAM)
+	var panel_height := 688 if screen == "table" else 630
+	rrect(Rect2(420, 16, 440, panel_height), Color("102a26"), 16, C_GOLD_DEEP, 2)
+	rrect(Rect2(420, 16, 440, 48), Color("1c4039"), 16)
+	txt_c("设置", 640, 48, 21, C_CREAM)
+	_row_toggle("以根计分", UNIT_TOGGLE_POS.x, UNIT_TOGGLE_POS.y, _use_roots, func(): _use_roots = not _use_roots)
+	txt_r("1 根 = 4 胡 · %s" % _unit_name(), 826, UNIT_TOGGLE_POS.y + 5, 15, C_GOLD if _use_roots else Color("b6cfc4"))
 	_row_toggle("纸牌音效", 452, 140, _sounds.enabled, func():
 		_sounds.enabled = not _sounds.enabled
 		_sounds.play("tap"))
@@ -1630,11 +1730,13 @@ func _draw_settings() -> void:
 	draw_polyline(PackedVector2Array([Vector2(803, 297), Vector2(809, 303), Vector2(803, 309)]), C_GOLD, 2, true)
 	_add_hot(GRIP_BUTTON, _open_grip)
 	txt("对手策略", 468, 366, 16, C_CREAM)
-	rrect(AI_V1.merge(AI_V2).grow(3), Color("091f1d"), 12, TRIM, 1)
+	rrect(AI_V1.merge(AI_V3).grow(3), Color("091f1d"), 12, TRIM, 1)
 	var v1 := SdrGame.Strategy.Level.V1
 	var v2 := SdrGame.Strategy.Level.V2
+	var v3 := SdrGame.Strategy.Level.V3
 	_setting_choice(AI_V1, "V1 进张", game.ai_level == v1, _set_strategy.bind(v1))
 	_setting_choice(AI_V2, "V2 收益", game.ai_level == v2, _set_strategy.bind(v2))
+	_setting_choice(AI_V3, "V3 智能", game.ai_level == v3 and game.policy.available(), _set_strategy.bind(v3))
 	_row_toggle("背景音乐", 660, 415, _music_enabled, func():
 		_music_enabled = not _music_enabled)
 	var b1 := Rect2(452, 392, 194, 46)
@@ -1644,43 +1746,108 @@ func _draw_settings() -> void:
 		_show_settings = false
 		_rules_from_settings = true
 		_show_rules = true)
+	txt("出牌提示", 468, 474, 16, C_CREAM)
+	rrect(Rect2(547, 446, 282, 46), Color("091f1d"), 12, TRIM, 1)
+	for i in 3:
+		_setting_choice(Rect2(550 + i * 92, 449, 92, 40), ["关闭", "V3 提示", "双版对比"][i], _coach == i, _choose_coach.bind(i))
+	var source := "导入" if game.policy.custom else "内置"
+	var label := "%s · SDRNet v%d" % [source, game.policy.version] if game.policy.available() else "模型不兼容 · 使用 V2"
+	txt(label, 456, 522, 15, C_GOLD)
+	_setting_choice(Rect2(650, 496, 84, 40), "导入", false, _import_model)
+	_setting_choice(Rect2(736, 496, 90, 40), "用内置", false, _apply_model.bind(game.policy.builtin_path))
 	if screen == "table":
-		var b2 := Rect2(470, 450, 340, 46)
+		var b2 := Rect2(470, 540, 340, 46)
 		rrect(b2, Color(1, 1, 1, 0.08), 23, Color(1, 1, 1, 0.32), 1)
-		txt_c("返回房间", 640, 479, 16, C_CREAM)
+		txt_c("返回房间", 640, 569, 16, C_CREAM)
 		_add_hot(b2, _return_to_room)
-	var b3 := Rect2(470, 508 if screen == "table" else 450, 340, 46)
+	var b3 := Rect2(470, 598 if screen == "table" else 540, 340, 46)
 	rrect(b3, Color("ffd447"), 23)
 	txt_c("关闭", 640, b3.position.y + 29, 17, Color("2a1c08"))
 	_add_hot(b3, func(): _show_settings = false)
-	txt_c("上大人 · Godot 版 v1.0", 640, panel_height + 26, 12, Color(1, 1, 1, 0.4))
+	txt_c("上大人 · 离线对局", 640, panel_height - 4, 12, Color(1, 1, 1, 0.4))
+
+
+func _num_text(v: float) -> String:
+	var r := snappedf(v, 0.001)
+	if is_equal_approx(r, roundf(r)):
+		return str(roundi(r))
+	var s := "%.3f" % r
+	while s.ends_with("0"):
+		s = s.left(-1)
+	return s
+
+
+func _unit_name() -> String:
+	return "根" if _use_roots else "胡"
+
+
+func _unit_value(hu: float) -> float:
+	return hu * 0.25 if _use_roots else hu
 
 
 func _hu_text(hu: float) -> String:
-	return str(int(hu)) if hu == int(hu) else "%.1f" % hu
+	return _num_text(hu)
 
 
 func _signed_hu_text(hu: float) -> String:
 	return ("+" if hu > 0 else "") + _hu_text(hu)
 
 
+func _score_text(hu: float) -> String:
+	return _num_text(_unit_value(hu))
+
+
+func _signed_score_text(hu: float) -> String:
+	var v := _unit_value(hu)
+	return ("+" if v > 0 else "") + _num_text(v)
+
+
+func _qty_text(hu: float) -> String:
+	return "%s %s" % [_score_text(hu), _unit_name()]
+
+
+func _signed_qty_text(hu: float) -> String:
+	return "%s %s" % [_signed_score_text(hu), _unit_name()]
+
+
+func _gang_name() -> String:
+	return "抛" if game.rules.config.flip_jing else "杠"
+
+
 func _rules_text() -> String:
 	var cfg := game.rules.config
 	var n := cfg.win_tile_count()
-	var chi := "只能吃上家" if cfg.chi_only_previous else "可吃任一家"
-	var peng := "可碰任一家" if cfg.allow_peng else "不可碰"
-	var gang := "杠：同字三张接第四张，或暗杠、碰后补杠。每杠算一组，计 %s 胡，补摸一张。" % _hu_text(cfg.gang_hu)
-	var priority := "胡 > 杠 > 碰 > 吃" if cfg.allow_gang else "胡 > 碰 > 吃"
 	var lines := PackedStringArray([
 		"牌张：%d 字「%s」各 %d 张，共 %d 张。" % [Rules.CHARS.length(), Rules.CHARS, cfg.copies_per_tile, Rules.CHARS.length() * cfg.copies_per_tile],
 		"对局：庄家持 %d 张先出牌，两位闲家各持 %d 张。轮流摸一张、打一张。" % [n, n - 1],
-		"胡牌：%d 组加 %d 个对子。原句为同轮三字，克为同字三张。吃碰也算组。" % [cfg.win_groups, cfg.win_pairs],
-		"胡息：暗句 %s，明句 %s，暗克 %s，明克 %s。" % [_hu_text(cfg.sequence_hu), _hu_text(cfg.exposed_sequence_hu), _hu_text(cfg.concealed_triplet_hu), _hu_text(cfg.exposed_triplet_hu)],
-		"精牌：%s 每张明 %s 胡、暗 %s 胡，与牌组分相加。" % ["、".join(cfg.jing_rounds.map(func(r): return Rules.ROUND_NAMES[r])), _hu_text(cfg.exposed_jing_hu), _hu_text(cfg.concealed_jing_hu)] if not cfg.jing_rounds.is_empty() else "仅标记的荤轮计句克分；对子不计胡。",
-		"起胡：庄家至少 %d 胡，闲家至少 %d 胡。胡息即结算总分。" % [game.threshold(Rules.ME), game.threshold(Rules.OPP)],
-		"吃碰：%s，%s。吃碰后出一张，当轮不可胡。" % [chi if cfg.allow_chi else "不可吃", peng],
-		gang if cfg.allow_gang else "本桌不可杠。",
-		"响应顺序：%s。点击「过」放弃本次机会。" % priority,
+	])
+	if cfg.flip_jing:
+		var conv := "1 根 = 4 胡" if _use_roots else "4 胡折 1 根"
+		lines.append_array([
+			"胡牌：%d 组加 %d 个对子。句、克、抛各算一组。接胡只能补克或对子。" % [cfg.win_groups, cfg.win_pairs],
+			"普通句和对子 0 %s。普通明克 %s，暗克 %s，接胡补克按暗克算。" % [_unit_name(), _qty_text(cfg.exposed_triplet_hu), _qty_text(cfg.concealed_triplet_hu)],
+			"每局翻一个字作精。上每张 %s，精每张 %s。翻上每张 %s。同字组只算一次。" % [_qty_text(4.0), _qty_text(cfg.concealed_jing_hu), _qty_text(4.0 + cfg.concealed_jing_hu)],
+			"庄家至少 %s，闲家至少 %s。%s，三大、三人明暗均 %s。" % [_qty_text(game.threshold(0)), _qty_text(game.threshold(1)), conv, _qty_text(4.0)],
+			"不吃，句子靠自摸。可碰任一家，碰后出一张，碰过的牌不能补抛。",
+			"三张接第四张明抛，自己凑四张暗抛。普通明抛 %s，暗抛 %s。抛后补摸。" % [_qty_text(cfg.exposed_gang_hu), _qty_text(cfg.gang_hu)],
+			"胡优先于抛，抛优先于碰。同级按座位编号。牌墙空时不能抛。",
+		])
+	else:
+		var chi := "只能吃上家" if cfg.chi_only_previous else "可吃任一家"
+		var peng := "可碰任一家" if cfg.allow_peng else "不可碰"
+		var gang := "杠：同字三张接第四张，或暗杠、碰后补杠。每杠算一组，计 %s，补摸一张。" % _qty_text(cfg.gang_hu)
+		var priority := "胡 > 杠 > 碰 > 吃" if cfg.allow_gang else "胡 > 碰 > 吃"
+		var unit_note := "1 根 = 4 胡。" if _use_roots else "胡息即结算总分。"
+		lines.append_array([
+			"胡牌：%d 组加 %d 个对子。原句为同轮三字，克为同字三张。吃碰也算组。" % [cfg.win_groups, cfg.win_pairs],
+			"%s：暗句 %s，明句 %s，暗克 %s，明克 %s。" % ["计分" if _use_roots else "胡息", _score_text(cfg.sequence_hu), _score_text(cfg.exposed_sequence_hu), _score_text(cfg.concealed_triplet_hu), _score_text(cfg.exposed_triplet_hu)],
+			"精牌：%s 每张明 %s、暗 %s，与牌组分相加。" % ["、".join(cfg.jing_rounds.map(func(r): return Rules.ROUND_NAMES[r])), _qty_text(cfg.exposed_jing_hu), _qty_text(cfg.concealed_jing_hu)] if not cfg.jing_rounds.is_empty() else "仅标记的荤轮计句克分；对子不计分。",
+			"起胡：庄家至少 %s，闲家至少 %s。%s" % [_qty_text(game.threshold(Rules.ME)), _qty_text(game.threshold(Rules.OPP)), unit_note],
+			"吃碰：%s，%s。吃碰后出一张，当轮不可胡。" % [chi if cfg.allow_chi else "不可吃", peng],
+			gang if cfg.allow_gang else "本桌不可杠。",
+			"响应顺序：%s。点击「过」放弃本次机会。" % priority,
+		])
+	lines.append_array([
 		"出牌：按住手牌拖过虚线松手，或点选后再次点击。新摸的牌左上角有红点。",
 		"理牌：在虚线下方拖牌，合并同字或凑成原句，每列最多 4 张。等待时也可理牌。",
 		"计时：出牌 %d 秒，响应选择 %d 秒，超时自动处理。" % [SdrGame.TURN_TIME, SdrGame.CLAIM_TIME],
@@ -1702,7 +1869,11 @@ func _draw_rules() -> void:
 		var r := Rect2(x, 544, 44, 38)
 		rrect(r, Color(1, 1, 1, 0.08), 8, Color(1, 1, 1, 0.22), 1)
 		txt_c(rounds[i], x + 22, 569, 17, Color("ffd447"), BRUSH)
-		if i in game.rules.config.jing_rounds:
+		if game.rules.config.flip_jing:
+			var tile := game.rules.jing_tile
+			if tile >= 0 and Rules.round_of(tile) == i:
+				txt_c("精 · " + Rules.char_of(tile), x + 22, 598, 13, Color("ff9d7a"))
+		elif i in game.rules.config.jing_rounds:
 			txt_c("精", x + 22, 598, 11, Color("ff9d7a"))
 		elif game.rules.config.jing_rounds.is_empty() and i in game.rules.config.scoring_rounds:
 			txt_c("荤", x + 22, 598, 11, Color("ff9d7a"))
@@ -1757,6 +1928,8 @@ func _start_score() -> void:
 			_winning_tile = game.focus.tile
 		# 胡牌可同时出现在多个组里。只标一张暗手里的牌，绝不标到已亮出的明组。
 		for col in _score_columns:
+			if not res.self_draw and game.rules.config.flip_jing and col.tiles[0] != col.tiles[1]:
+				continue
 			if not col.exposed and _winning_tile in col.tiles:
 				col.winning = col.tiles.find(_winning_tile)
 				break
@@ -1814,20 +1987,23 @@ func _draw_winning_hand() -> void:
 		for j in tiles.size():
 			var winning: bool = j == col.get("winning", -1)
 			var y := 374.0 - (tiles.size() - j - 1) * (54.0 if tiles.size() == 4 else 80.0) * unfold - lift
-			draw_long_card(Vector2(x, y), Vector2(width, 84), 0.0, tiles[j], lift / 32, winning)
+			draw_long_card(Vector2(x, y), Vector2(width, 84), 0.0, tiles[j], lift / 32, winning, false, game.rules.is_jing(tiles[j]))
 		var kind := "对子" if tiles.size() == 2 else ("明句" if col.exposed else "暗句")
 		if tiles.size() == 4:
-			kind = "明杠" if col.exposed else "暗杠"
+			kind = ("明" if col.exposed else "暗") + _gang_name()
 		elif tiles.size() == 3 and tiles[0] == tiles[1]:
 			kind = "明克" if col.exposed else "暗克"
 		txt_c(kind, x, 450, 17, BOOK_MUTED)
 		if settled:
-			txt_c(_signed_hu_text(col.hu), x, 491 - lift, 32, C_INK_RED if col.hu else BOOK_MUTED, BRUSH)
+			txt_c(_signed_score_text(col.hu), x, 491 - lift, 32, C_INK_RED if col.hu else BOOK_MUTED, BRUSH)
 	if _sealed:
 		var jing := 0.0
 		for col in _score_columns:
 			jing += game.rules.jing_hu(col.tiles, col.exposed)
-		var detail := "牌组 %s 胡　·　精牌 %s 胡" % [_hu_text(game.result.hu - jing), _hu_text(jing)]
+		var detail := "牌组 %s　·　精牌 %s" % [_qty_text(game.result.hu - jing), _qty_text(jing)]
+		if game.rules.config.flip_jing:
+			var alt := "折 %s 胡" % _hu_text(game.result.hu) if _use_roots else "折 %s 根" % _hu_text(game.result.roots)
+			detail = "%s　·　单张 %s　·　牌组 %s" % [alt, _qty_text(jing), _qty_text(game.result.hu - jing)]
 		if _winning_tile >= 0:
 			detail = "胡「%s」　　" % Rules.char_of(_winning_tile) + detail
 		txt_c(detail, 640, 540, 19, BOOK_MUTED)
@@ -1838,7 +2014,7 @@ func _draw_settlement_hand(seat: int, y: float) -> void:
 	_portraits.draw(self, seat, Vector2(173, y + 39), 39, mood)
 	txt(game.names[seat], 232, y + 24, 21, BOOK_INK)
 	var hu: float = game.result.hu if seat == game.result.winner_seat else game.rules.analyze(game.hands[seat], game.melds[seat]).hu
-	txt("%s · %s 胡" % ["庄" if seat == Rules.ME else "闲", _hu_text(hu)], 232, y + 53, 15, BOOK_MUTED)
+	txt("%s · %s" % ["庄" if seat == Rules.ME else "闲", _qty_text(hu)], 232, y + 53, 15, BOOK_MUTED)
 	var x := 327.0
 	var cols := _result_columns(seat)
 	var tile_count := 0
@@ -1847,7 +2023,7 @@ func _draw_settlement_hand(seat: int, y: float) -> void:
 	var step := minf(23.0, (820.0 - x - 5.0 * cols.size()) / maxi(1, tile_count))
 	for col in cols:
 		for tile in col.tiles:
-			draw_card_head(Rect2(x, y + 20, step - 1, (step - 1) * 1.45), tile)
+			draw_card_head(Rect2(x, y + 20, step - 1, (step - 1) * 1.45), tile, game.rules.is_jing(tile))
 			x += step
 		x += 5
 
@@ -1859,7 +2035,7 @@ func _group_label(col: Dictionary) -> String:
 
 func _draw_bill(columns: Array) -> void:
 	var res = game.result
-	txt("胡息明细", 886, 179, 24, BOOK_INK, BRUSH)
+	txt("根数明细" if _use_roots else "胡息明细", 886, 179, 24, BOOK_INK, BRUSH)
 	rrect(Rect2(886, 194, 252, 1), BOOK_LINE, 0)
 	if res.draw:
 		txt("牌墩已摸完", 886, 246, 20, BOOK_INK)
@@ -1869,12 +2045,12 @@ func _draw_bill(columns: Array) -> void:
 		var step := minf(32.0, 191.0 / maxi(1, columns.size()))
 		for col in columns:
 			txt(_group_label(col), 886, y, 20, BOOK_INK)
-			txt_r("%s 胡" % _signed_hu_text(col.hu), 1138, y, 19, C_INK_RED)
+			txt_r(_signed_qty_text(col.hu), 1138, y, 19, C_INK_RED)
 			y += step
-		txt("%s起胡线   %d 胡" % ["庄家" if res.winner_seat == Rules.ME else "闲家", res.threshold], 886, 440, 17, BOOK_MUTED)
+		txt("%s起胡线   %s" % ["庄家" if res.winner_seat == Rules.ME else "闲家", _qty_text(res.threshold)], 886, 440, 17, BOOK_MUTED)
 	rrect(Rect2(886, 461, 252, 1), BOOK_LINE, 0)
 	txt("合计", 886, 507, 22, BOOK_INK)
-	txt_r("%s 胡" % _hu_text(res.hu), 1138, 508, 32, C_INK_RED, BRUSH)
+	txt_r(_qty_text(res.hu), 1138, 508, 32, C_INK_RED, BRUSH)
 
 
 func _draw_result() -> void:
@@ -1911,12 +2087,12 @@ func _draw_result() -> void:
 			_draw_settlement_hand(seat, y)
 	else:
 		_draw_winning_hand()
-	txt_r("起胡 %d" % res.threshold, 1014, 105, 17, BOOK_MUTED)
-	txt_r("%s 胡" % _hu_text(_score_total()), 1150, 112, 36, C_INK_RED, BRUSH)
+	txt_r("起胡 %s" % _score_text(res.threshold), 1014, 105, 17, BOOK_MUTED)
+	txt_r(_qty_text(_score_total()), 1150, 112, 36, C_INK_RED, BRUSH)
 	if not _sealed:
 		txt_c("轻点跳过", 640, 628, 18, BOOK_MUTED)
 		return
-	txt_r("我的得分  %s" % _signed_hu_text(res.fan), 864, 629, 21, C_INK_RED if res.fan > 0 else BOOK_INK)
+	txt_r("我的得分  %s" % _signed_qty_text(res.fan), 864, 629, 21, C_INK_RED if res.fan > 0 else BOOK_INK)
 	var back := Rect2(575, 596, 124, 50)
 	var buttons := [TABLE_RECT, SHARE_RECT, back]
 	var labels := ["查看牌桌", "分享", "返回房间"]
@@ -2209,13 +2385,24 @@ func _share_text() -> String:
 	if res.draw:
 		text += "流局"
 	else:
-		text += "%s%s，胡息 %s，我的得分 %s" % [res.winner_name, "自摸" if res.self_draw else "接胡", _hu_text(res.hu), _signed_hu_text(res.fan)]
+		if _use_roots:
+			text += "%s%s，共 %s，我的得分 %s" % [res.winner_name, "自摸" if res.self_draw else "接胡", _qty_text(res.hu), _signed_qty_text(res.fan)]
+			if game.rules.config.flip_jing:
+				text += "，折 %s 胡" % _hu_text(res.hu)
+				if res.jing_tile >= 0:
+					text += "，翻精「%s」" % Rules.char_of(res.jing_tile)
+		else:
+			text += "%s%s，胡息 %s，我的得分 %s" % [res.winner_name, "自摸" if res.self_draw else "接胡", _hu_text(res.hu), _signed_hu_text(res.fan)]
+			if game.rules.config.flip_jing:
+				text += "，折 %s 根" % _hu_text(res.roots)
+				if res.jing_tile >= 0:
+					text += "，翻精「%s」" % Rules.char_of(res.jing_tile)
 		for col in _result_columns(res.winner_seat):
 			if col.hu > 0:
-				text += "\n%s +%s 胡" % [_group_label(col), _hu_text(col.hu)]
+				text += "\n%s %s" % [_group_label(col), _signed_qty_text(col.hu)]
 	for s in Rules.SEATS:
 		var hu: float = res.hu if s == res.winner_seat else game.rules.analyze(game.hands[s], game.melds[s]).hu
-		text += "\n%s 胡息 %s" % [game.names[s], _hu_text(hu)]
+		text += "\n%s %s" % [game.names[s], _qty_text(hu) if _use_roots else ("胡息 " + _hu_text(hu))]
 	return text
 
 

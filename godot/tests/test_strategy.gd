@@ -41,6 +41,8 @@ func _five_groups() -> Array:
 
 func _check_waits() -> void:
 	var game := SdrGame.new()
+	game.engine.rules = Rules.new(Rules.DEFAULT, 4)
+	game._strategy.rules = game.rules
 	# 上人、孔孔孔、化化化、七十士、尔小生、八九子、可可、礼。
 	var hand := [0, 2, 3, 3, 3, 6, 6, 6, 9, 10, 11, 12, 13, 14, 15, 16, 17, 21, 21, 23]
 	game.hands[1] = hand.duplicate()
@@ -53,7 +55,7 @@ func _check_waits() -> void:
 	game.engine.step([{"seat": 1, "type": "discard", "tile": 23}])
 	var ai := Strategy.new(game.rules)
 	var score := ai.search(game.hands[1], [], game.unseen_counts(1), game.threshold(1), V2, false)
-	_check(score.shanten == 0 and score.effective == {1: 18.0} and score.ukeire == 4, "四张大均可胡 18 胡")
+	_check(score.shanten == 0 and score.effective == {1: 12.0} and score.ukeire == 4 and game.engine.win_for(1, 1) == null, "四张大均可自摸 12 胡，不能接胡补句")
 	game.hands[0] = [1, 1]
 	game.engine.wall_tiles = [1, 1]
 	_check(ai.search(game.hands[1], [], game.unseen_counts(1), game.threshold(1), V2, false) == score,
@@ -71,7 +73,7 @@ func _check_waits() -> void:
 	game.melds[2].clear()
 	game.river.clear()
 	score = ai.search(game.hands[1], [], game.unseen_counts(1), game.threshold(1), V2, false)
-	_check(game.engine.win_for(1) == null and score.shanten == 0 and score.effective == {14: 19.5, 22: 19.5},
+	_check(game.engine.win_for(1) == null and score.shanten == 0 and score.effective == {14: 20.0, 22: 20.0},
 			"五组两对只听生或知")
 	_check(game.engine.win_for(1, 14) != null and game.engine.win_for(1, 22) != null, "生或知任一成克，另一对保留即可胡")
 	game.free()

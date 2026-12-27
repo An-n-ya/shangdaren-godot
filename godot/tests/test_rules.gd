@@ -2,7 +2,7 @@ extends SceneTree
 ## 规则与对局引擎自检：godot --headless --path godot --script res://tests/test_rules.gd
 
 var _fail := 0
-var rules := Rules.new()
+var rules := Rules.new(Rules.DEFAULT, 4)
 
 
 func _check(cond: bool, msg: String) -> void:
@@ -18,7 +18,7 @@ func _initialize() -> void:
 	var win_hand := [0, 0, 0, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 23, 23]
 	var w = rules.find_wins(win_hand, [], rules.threshold(Rules.ME))
 	_check(w != null, "胡牌牌型可识别")
-	_check(w != null and w.hu == 16.5, "胡数 = 暗上克9 + 五组暗句7.5 = 16.5 (实际 %s)" % (str(w.hu) if w != null else "null"))
+	_check(w != null and w.hu == 16, "胡数 = 三上12 + 孔乙己4 = 16 (实际 %s)" % (str(w.hu) if w != null else "null"))
 	_check(w != null and w.groups.size() == 6 and w.pairs == [[23, 23]], "6 组 + 1 个对子")
 	var previous := win_hand.slice(0, 15) + [23, 23]
 	_check(rules.find_wins(previous, [], rules.threshold(Rules.ME)) == null, "旧版 17 张五组一对即使达到起胡线也不能胡")
@@ -27,7 +27,7 @@ func _initialize() -> void:
 	_check_early_pairs()
 	_check_jing_scoring()
 	var a = rules.analyze(win_hand, [])
-	_check(a.hu == 16.5 and a.done == 6, "analyze: 6 轮成型、16.5 胡 (实际 hu=%s done=%d)" % [a.hu, a.done])
+	_check(a.hu == 16 and a.done == 6, "analyze: 6 轮成型、16 胡 (实际 hu=%s done=%d)" % [a.hu, a.done])
 
 	print("== 手牌列分组 ==")
 	var hand := [1, 1, 2, 2, 3, 3, 3, 5, 5, 5, 10, 10, 10, 15, 15, 16, 17, 17]
@@ -59,7 +59,7 @@ func _check_early_pairs() -> void:
 	var game := SdrGame.new()
 	game.hands[Rules.OPP] = old.slice(0, -1)
 	_check(game.engine.win_for(Rules.OPP, 22) == null, "未央原 22 张六组两对即使有 12 胡也不能接胡")
-	_check(rules.find_wins(low, [], rules.threshold(Rules.ME)) == null, "六组一对仅 9 胡不成立")
+	_check(rules.find_wins(low, [], rules.threshold(Rules.ME)) == null, "六组一对仅 4 胡不成立")
 	for seat in Rules.SEATS:
 		_check(game.threshold(seat) == 12, "座位 %d 起胡线为 12 胡" % seat)
 		game.hands[seat] = low.duplicate()
@@ -73,34 +73,68 @@ func _check_early_pairs() -> void:
 		_check(w != null and w.hu == 16 and w.pairs == [[0, 0]], "座位 %d 留上上作对可自摸" % seat)
 		game.hands[seat].pop_back()
 		w = game.engine.win_for(seat, 17)
-		_check(w != null and w.hu == 16, "座位 %d 可接胡子" % seat)
-	_check("hu" in SdrGame.claim_options(game.engine.claim_actions(Rules.ME, 17, Rules.OPP)), "本家可选择接胡子")
+		_check(w == null, "座位 %d 不能接胡补句" % seat)
+	game.hands[0] = hand.duplicate()
+	game.hands[0].erase(3)
+	_check(game.engine.win_for(0, 3).hu == 16, "接胡补孔克按暗克计 4 胡")
+	game.hands[0] = hand.slice(2)
+	game.hands[0].append(0)
+	_check("hu" in SdrGame.claim_options(game.engine.claim_actions(0, 0, 1)), "本家可接胡补上上对子")
 	game.free()
 
 	var melds := [{"type": Rules.MELD_PENG, "tiles": [3, 3, 3]}]
 	var rest := [6, 6, 6, 9, 10, 11, 12, 13, 14, 18, 19, 20, 15, 16, 17]
 	var win = rules.find_wins([0, 0] + rest, melds, rules.threshold(Rules.ME))
-	_check(win != null and win.hu == 15 and win.pairs == [[0, 0]], "明碰计入六组，暗手只留一对")
+	_check(win != null and win.hu == 14 and win.pairs == [[0, 0]], "明碰计入六组，暗手只留一对")
 	win = rules.find_wins([0, 0, 1, 1, 1, 2, 2, 2] + rest.slice(6), melds, rules.threshold(Rules.ME))
-	_check(win != null and win.hu == 28.5, "可组原句时也能留上上作对，拆出大克和人克")
+	_check(win != null and win.hu == 18, "可组原句时也能留上上作对，拆出大克和人克")
 	_check(rules.find_wins([0, 0, 1, 1] + rest.slice(2), melds, rules.threshold(Rules.ME)) == null, "两对加散牌不能胡")
 	var ambiguous := [0, 0, 0, 1, 1, 1, 2, 2, 2, 9, 10, 11, 12, 13, 14, 15, 16, 17, 23, 23]
 	win = rules.find_wins(ambiguous, [], rules.threshold(Rules.ME))
-	_check(win != null and win.hu == 31.5, "同牌能拆三句或三克时选择最高胡数")
-	_check(rules.analyze(ambiguous, []).hu == 31.5, "牌桌胡息与最高分拆解一致")
+	_check(win != null and win.hu == 20, "同牌能拆三句或三克时选择最高胡数")
+	_check(rules.analyze(ambiguous, []).hu == 20, "牌桌胡息与最高分拆解一致")
 
 
 func _check_jing_scoring() -> void:
-	_check(rules.group_hu("seq", [3, 4, 5], true) == 0 and rules.group_hu("seq", [3, 4, 5], false) == 1.5, "普通明句0、暗句1.5")
-	_check(rules.group_hu("peng", [14, 14, 14], true) == 2 and rules.group_hu("peng", [14, 14, 14], false) == 3, "普通明克2、暗克3")
-	_check(rules.group_hu("seq", [0, 1, 2], true) == 3 and rules.group_hu("seq", [0, 1, 2], false) == 7.5, "精牌明句3、暗句7.5（逐张计精）")
-	_check(rules.group_hu("peng", [0, 0, 0], true) == 5 and rules.group_hu("peng", [0, 0, 0], false) == 9, "精牌明克5、暗克9")
-	_check(rules.analyze([0, 1], []).hu == 4 and rules.analyze([0, 0], []).hu == 4, "未成组精牌与精牌对子均按每张2胡")
+	for flipped in 24:
+		var table := Rules.new(Rules.DEFAULT, flipped)
+		var ok := true
+		for tile in 24:
+			var per := 4 * (int(tile == 0) + int(tile == flipped))
+			var three := [tile, tile, tile]
+			var four := three + [tile]
+			var base := tile / 3 * 3
+			var seq := [base, base + 1, base + 2]
+			var seq_hu := 4 * (int(base == 0) + int(flipped in seq))
+			var visible := 4 if tile in [1, 2] else 2
+			ok = ok and table.analyze([tile], []).hu == per and table.analyze([tile, tile], []).hu == 2 * per
+			ok = ok and table.group_hu("seq", seq, false) == seq_hu
+			ok = ok and table.group_hu("peng", three, true) == (3 * per if per else visible)
+			ok = ok and table.group_hu("peng", three, false) == (3 * per if per else 4)
+			ok = ok and table.group_hu("gang", four, true) == (4 * per if per else 6)
+			ok = ok and table.group_hu("gang", four, false) == (4 * per if per else 8)
+		_check(ok, "翻「%s」逐字核对散牌、对、句、明暗克和抛" % Rules.char_of(flipped))
+
+	_check(rules.is_jing(4) and not rules.is_jing(0) and rules.jing_mask() == (1 << 4), "翻精玩法仅翻出的字标记为精牌")
+	var classic_rules := Rules.new(load("res://rulesets/classic.tres"))
+	_check(classic_rules.is_jing(0) and classic_rules.is_jing(1) and classic_rules.is_jing(2) and not classic_rules.is_jing(3) and classic_rules.jing_mask() == 7,
+		"经典玩法标记精轮全部三字")
+	var legacy_rules := Rules.new(load("res://rulesets/legacy.tres"))
+	_check(legacy_rules.jing_mask() == 0, "无精玩法不标记精牌")
+	var exposed := [{"type": "peng", "tiles": [18, 18, 18]}]
+	var example := [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 0, 0]
+	_check(rules.find_wins(example, exposed, 12).hu == 18, "翻乙，明佳克，合计 18 胡")
+	_check(rules.find_wins(example.slice(0, 3) + [15, 16, 17] + example.slice(6), exposed, 12).hu == 14,
+		"孔乙己换八九子后为 14 胡")
+	_check(rules.find_wins(example, exposed, 12, 4) == null, "精牌乙也不能接胡补句")
+	var mixed := [3, 3, 3, 3, 4, 5, 0, 0, 0, 9, 10, 11, 12, 13, 14, 15, 16, 17, 23, 23]
+	_check(rules.find_wins(mixed, [], 12, 3).hu == 20 and rules.find_wins(mixed, [], 12, 4) == null,
+		"同字既能补克又能补句时可以接胡补克，只有句的字不可接胡")
 	# 用户截图：明上大人、明七十士，暗七十士、生克、八对、九克、暗可知礼。
 	var game := SdrGame.new()
 	game.melds[0] = [{"type": "seq", "tiles": [0, 1, 2]}, {"type": "seq", "tiles": [9, 10, 11]}]
 	game.hands[0] = [9, 10, 11, 14, 14, 14, 15, 15, 16, 16, 21, 22, 23]
-	_check(game.rules.analyze(game.hands[0], game.melds[0]).hu == 9, "截图摸九前为9胡")
+	_check(game.rules.analyze(game.hands[0], game.melds[0]).hu == 8, "截图摸九前为8胡")
 	for level in [SdrGame.Strategy.Level.V1, SdrGame.Strategy.Level.V2]:
 		var score := game._strategy.search(game.hands[0], game.melds[0], game.unseen_counts(0), 12, level, false)
 		_check(score.shanten == 0 and score.effective == {15: 12.0, 16: 12.0}, "截图牌例听八或九，恰好12胡")
@@ -112,13 +146,14 @@ func _check_jing_scoring() -> void:
 	_check(game.engine.result != null and game.engine.result.hu == 12 and game.engine.result.self_draw, "截图原牌例自摸结算12胡")
 	game.free()
 
+	var classic := Rules.new(preload("res://rulesets/classic.tres"))
 	# 11.5 不能因四舍五入达到起胡线；12.5 也不能丢掉半胡。
 	var low_melds := [{"type": "peng", "tiles": [3, 3, 3]}, {"type": "peng", "tiles": [6, 6, 6]}, {"type": "seq", "tiles": [9, 10, 11]}]
 	var low_hand := [12, 13, 14, 15, 15, 15, 18, 18, 18, 23, 23]
-	_check(rules.analyze(low_hand, low_melds).hu == 11.5 and rules.find_wins(low_hand, low_melds, 12) == null, "11.5胡不能进位起胡")
+	_check(classic.analyze(low_hand, low_melds).hu == 11.5 and classic.find_wins(low_hand, low_melds, 12) == null, "11.5胡不能进位起胡")
 	var high_melds := [{"type": "peng", "tiles": [3, 3, 3]}]
 	var high_hand := [6, 6, 6, 9, 9, 9, 12, 13, 14, 15, 16, 17, 18, 19, 20, 23, 23]
-	var high = rules.find_wins(high_hand, high_melds, 12)
+	var high = classic.find_wins(high_hand, high_melds, 12)
 	_check(high != null and high.hu == 12.5, "12.5胡保留半胡并允许胡牌")
 
 
@@ -148,7 +183,7 @@ func _check_unseen() -> void:
 
 func _check_river() -> void:
 	for action in ["pass", "peng", "chi"]:
-		var game := SdrGame.new()
+		var game := SdrGame.new(preload("res://rulesets/classic.tres") if action == "chi" else Rules.DEFAULT)
 		root.add_child(game)
 		game.sleep_scale = 0.0
 		game.running = true

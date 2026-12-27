@@ -110,6 +110,8 @@ func _check_deal(cfg: RuleSet, dealer_count: int, wall: int) -> void:
 	game.start()
 	var deck := game.wall_tiles.duplicate()
 	var ok := game.my_turn and game.wall == wall
+	if cfg.flip_jing:
+		ok = ok and game.rules.jing_tile == deck[0] and game.engine.decision_for(0).jing_tile == deck[0]
 	for seat in Rules.SEATS:
 		var hand: Array = game.hands[seat]
 		ok = ok and hand.size() == dealer_count - int(seat != Rules.ME)
@@ -131,7 +133,7 @@ func _matches_waits(game: SdrGame, seat: int) -> bool:
 	var expected := {}
 	for t in Rules.CHARS.length():
 		if unseen[t] > 0:
-			var w = game.engine.win_for(seat, t)
+			var w = game.rules.find_wins(game.hands[seat] + [t], game.melds[seat], game.threshold(seat))
 			if w != null:
 				expected[t] = w.hu
 	for level in LEVELS:
@@ -162,7 +164,7 @@ func _check_waits() -> void:
 	no_pair.player_min_hu = 9
 	no_pair.sequence_hu = 3.0
 	var cases := [
-		[Rules.DEFAULT, TWELVE, 16.5],
+		[Rules.DEFAULT, TWELVE, 16.0],
 		[five, TWELVE.slice(0, 15) + [23, 23], 15.0],
 		[LEGACY, WEIYANG, 12],
 		[six, [0, 0, 0, 3, 3, 3, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 22, 22], 18.0],
@@ -171,6 +173,9 @@ func _check_waits() -> void:
 	]
 	for item in cases:
 		var game := SdrGame.new(item[0])
+		if item[0].flip_jing:
+			game.engine.rules = Rules.new(item[0], 4)
+			game._strategy.rules = game.rules
 		var hand: Array = item[1]
 		game.hands[1] = hand.duplicate()
 		var w = game.engine.win_for(1)
@@ -191,8 +196,11 @@ func _check_legacy_ui() -> void:
 	root.add_child(v)
 	await process_frame
 	var text: String = v._rules_text()
-	_check("6 组" in text and "2 个对子" in text and "22 张" in text and "闲家至少 11 胡" in text,
-			"规则速查读取场景指定的历史玩法")
+	_check("6 组" in text and "2 个对子" in text and "22 张" in text and "闲家至少 2.75 根" in text,
+			"规则速查默认以根显示场景指定的历史玩法")
+	v._use_roots = false
+	_check("闲家至少 11 胡" in v._rules_text(), "切换按胡后规则速查以胡显示")
+	v._use_roots = true
 	v._demo_base()
 	v.game.hands[1] = WEIYANG.slice(0, -1)
 	v.game.engine.phase = SdrGame.Phase.CLAIM
@@ -203,5 +211,6 @@ func _check_legacy_ui() -> void:
 	var cols: Array = v._result_columns(1)
 	_check(cols.size() == 8 and cols[6].tiles == [14, 14] and cols[7].tiles == [22, 22]
 			and v.game.result.hu == 12 and v.game.result.threshold == 11, "历史玩法结算展示未央六组两对")
+	v._music.stop()
 	v.queue_free()
-	await process_frame
+	await create_timer(0.2).timeout

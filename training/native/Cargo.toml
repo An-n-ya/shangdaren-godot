@@ -1,0 +1,9 @@
+[package]
+name="sdr_env"
+version="0.1.0"
+edition="2024"
+[lib]
+crate-type=["cdylib"]
+[dependencies]
+sdr={path="../../engine"}
+pyo3={version="0.26", features=["extension-module","abi3-py312"]}

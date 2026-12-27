@@ -16,3 +16,13 @@
 # 移动端导出产物与本地旧分支检出目录
 /build/
 /table-3d/
+/godot/.sdr/
+
+# Rust / Python 构建产物、虚拟环境与训练日志
+target/
+.venv/
+__pycache__/
+*.pyc
+/training/sdr_env.so
+/training/checkpoints/
+/training/runs/
