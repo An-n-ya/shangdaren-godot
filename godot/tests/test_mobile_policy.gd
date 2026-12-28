@@ -15,13 +15,18 @@ func _initialize() -> void:
 	seed(20261227)
 	var game := SdrGame.new()
 	var policy = game.policy
-	_check(policy.available(), "SDR1 native policy loaded")
+	var args := OS.get_cmdline_user_args()
+	if not args.is_empty():
+		var candidate: PackedByteArray = policy._read(args[0])
+		policy._use(candidate, false)
+		_check(policy.version == 4, "SDR4 ranker loaded")
+	_check(policy.available(), "native policy loaded")
 	if not policy.available():
 		game.free()
 		quit(1)
 		return
 	var invalid: PackedByteArray = policy.data.duplicate()
-	invalid[100] ^= 1
+	invalid[32] ^= 1
 	var path := "user://invalid-test-%d.sdr" % OS.get_process_id()
 	var f := FileAccess.open(path, FileAccess.WRITE)
 	f.store_buffer(invalid)

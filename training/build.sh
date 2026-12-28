@@ -2,7 +2,7 @@
 set -eu
 cd "$(dirname "$0")"
 export PYO3_PYTHON="$(command -v python)"
-cargo build --release --locked --manifest-path ../engine/Cargo.toml --bin collect
+cargo build --release --locked --manifest-path ../engine/Cargo.toml --bin collect --bin arena --bin danger_arena
 case "$(uname)" in
  Darwin) ext=dylib; export RUSTFLAGS="${RUSTFLAGS:-} -C link-arg=-undefined -C link-arg=dynamic_lookup" ;;
  Linux) ext=so ;;

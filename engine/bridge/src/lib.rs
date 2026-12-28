@@ -46,14 +46,34 @@ impl SdrNative {
         version as i32
     }
     #[func]
-    fn predict(&self, seat: i32, allowed: PackedInt32Array) -> i32 {
+    fn predict(&mut self, seat: i32, allowed: PackedInt32Array) -> i32 {
         let Some(g) = self.game.as_ref() else {
             return -1;
         };
-        let Some(v) = g.view(seat as usize) else {
+        let Some(mut v) = g.view(seat as usize) else {
             return -1;
         };
         let row = sdr::training::encode(g, &v, &self.signature);
+        if let Some(weights) = self.policy.as_ref().and_then(|p| p.rank_weights(&row)) {
+            let indices: Vec<_> = (0..v.actions.len())
+                .filter(|i| allowed.as_slice().contains(&(*i as i32)))
+                .collect();
+            if indices.is_empty() {
+                return -1;
+            }
+            // The search expects the full discard set or a claim with pass.
+            if indices.len() != v.actions.len() {
+                if g.phase() != sdr::Phase::Claim
+                    || !indices
+                        .iter()
+                        .any(|&i| v.actions[i].kind == sdr::Kind::Pass)
+                {
+                    return -1;
+                }
+                v.actions = indices.iter().map(|&i| v.actions[i]).collect();
+            }
+            return indices[self.ai.as_mut().unwrap().ranked(&v, weights)] as i32;
+        }
         self.policy
             .as_ref()
             .and_then(|p| p.select(&row, &v, allowed.as_slice()))

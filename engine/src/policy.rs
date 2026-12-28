@@ -1,7 +1,8 @@
-//! Fixed SDRNet V1 inference. Keep encoding in sync with training/net.py.
+//! Fixed SDRNet and SDR4 ranker inference. Keep encoding in sync with training/net.py.
 use crate::View;
 use crate::training::{Row, action_id};
 
+pub const RANK_LEN: usize = 26 + 10 * 4 + 32;
 pub const LEN: usize = 26 + 54742 * 4 + 32;
 pub struct Policy {
     pub version: u32,
@@ -22,16 +23,18 @@ fn dense<const N: usize>(w: &mut &[f32], input: &[f32], relu: bool) -> [f32; N] 
 impl Policy {
     // The Godot loader checks the trailing SHA-256 before calling this parser.
     pub fn parse(data: &[u8]) -> Option<Self> {
-        if data.len() != LEN || &data[..4] != b"SDR1" {
+        let rank = data.len() == RANK_LEN && &data[..4] == b"SDR4";
+        if !rank && (data.len() != LEN || &data[..4] != b"SDR1") {
             return None;
         }
         let version = u32::from_le_bytes(data[4..8].try_into().ok()?);
-        let signature = data[8..26].try_into().ok()?;
-        let weights: Vec<_> = data[26..LEN - 32]
+        let signature: [u8; 18] = data[8..26].try_into().ok()?;
+        let weights: Vec<_> = data[26..data.len() - 32]
             .chunks_exact(4)
             .map(|x| f32::from_le_bytes(x.try_into().unwrap()))
             .collect();
-        if version == 0
+        if (rank && (version != 4 || signature[8] != 2))
+            || version == 0
             || version > 999999
             || weights.iter().any(|x| !x.is_finite() || x.abs() > 1000.)
         {
@@ -43,8 +46,14 @@ impl Policy {
             weights,
         })
     }
-    pub fn logits(&self, x: &Row) -> Option<[f32; 53]> {
+    pub fn rank_weights(&self, x: &Row) -> Option<&crate::RankWeights> {
         if x[96..114] != self.signature {
+            return None;
+        }
+        self.weights.as_slice().try_into().ok()
+    }
+    pub fn logits(&self, x: &Row) -> Option<[f32; 53]> {
+        if self.weights.len() == 10 || x[96..114] != self.signature {
             return None;
         }
         let f = |i: usize| x[i] as f32;

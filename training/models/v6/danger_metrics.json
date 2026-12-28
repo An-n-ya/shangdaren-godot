@@ -1,0 +1,49 @@
+{
+  "val_states": 210482,
+  "held_tile_base_deal_rate": 0.01721,
+  "deal_in_auroc": 0.94426,
+  "deal_in_brier": 0.013616,
+  "tenpai_base_rate": 0.19492,
+  "tenpai_auroc": 0.89603,
+  "pair_hold_auroc": 0.79774,
+  "cost_mae": 0.6128,
+  "deal_hu_mae": 2.6587,
+  "calibration": [
+    {
+      "range": "[0.00, 0.01)",
+      "count": 1996915,
+      "pred_mean": 0.00132,
+      "true_rate": 0.00139
+    },
+    {
+      "range": "[0.01, 0.03)",
+      "count": 243952,
+      "pred_mean": 0.01783,
+      "true_rate": 0.01858
+    },
+    {
+      "range": "[0.03, 0.06)",
+      "count": 120913,
+      "pred_mean": 0.04264,
+      "true_rate": 0.04452
+    },
+    {
+      "range": "[0.06, 0.12)",
+      "count": 87519,
+      "pred_mean": 0.08445,
+      "true_rate": 0.08368
+    },
+    {
+      "range": "[0.12, 0.25)",
+      "count": 57092,
+      "pred_mean": 0.17095,
+      "true_rate": 0.17165
+    },
+    {
+      "range": "[0.25, 1.01)",
+      "count": 34352,
+      "pred_mean": 0.3986,
+      "true_rate": 0.40472
+    }
+  ]
+}

@@ -2,7 +2,7 @@
 mod rules;
 mod strategy;
 pub use rules::Rules;
-pub use strategy::Strategy;
+pub use strategy::{RankWeights, Strategy};
 pub type Counts = [u8; 24];
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Phase {
@@ -143,6 +143,9 @@ impl<'a> Game<'a> {
     }
     pub fn hands(&self) -> &[Hand; 3] {
         &self.hands
+    }
+    pub(crate) fn hidden(&self) -> &Counts {
+        &self.hidden
     }
     pub fn actors(&self) -> &'static [usize] {
         match self.phase {
@@ -346,5 +349,6 @@ pub fn winning_index(actions: &[Action]) -> Option<usize> {
         .max_by_key(|(_, a)| (a.kind as u8, std::cmp::Reverse(a.seat)))
         .map(|(i, _)| i)
 }
+pub mod danger;
 pub mod policy;
 pub mod training;
