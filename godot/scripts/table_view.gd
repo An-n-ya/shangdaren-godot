@@ -1140,6 +1140,9 @@ func _draw_hand() -> void:
 			spacing = smoothstep(0.30, 0.74, _fx_progress())
 		if _fx_progress() < 1.0:
 			joining = _fx.join_index
+	elif _fx != null and _fx.kind == "claim" and _fx.seat == Rules.ME and not _editing_grip:
+		# 让飞出的牌先离开手牌，再用剩余的吃碰杠动画时间收拢。
+		spacing = smoothstep(0.30, 1.0, _fx_progress())
 	for ci in cols.size():
 		var col: Array = cols[ci]
 		var layout := _column_layout(ci, cols.size())
@@ -2254,7 +2257,31 @@ func _build_fx() -> void:
 						origin = _desk.in_hand(from_rect2, slot.layer, slot.pose.get_rotation())
 						break
 			items.append({"tile": t, "from": from_rect2, "origin": origin})
-		_fx = {"kind": "claim", "seat": seat, "mi": mi, "first": first, "items": items}
+		var before := _claim_hand_origins(hand_used) if seat == Rules.ME else {}
+		_fx = {"kind": "claim", "seat": seat, "mi": mi, "first": first, "items": items, "before": before}
+
+
+## 与飞牌取起点的顺序一致，跳过已飞出的同字牌，按新手牌下标记录其余牌的旧位置。
+func _claim_hand_origins(used: Dictionary) -> Dictionary:
+	var before := {}
+	var next_index := {}
+	var removed: Array[Dictionary] = []
+	var hand: Array = game.hands[Rules.ME]
+	for slot in _hand_slots:
+		var tile: int = slot.tile
+		if used.get(tile, 0) > 0:
+			used[tile] -= 1
+			removed.append(slot)
+			continue
+		var idx := hand.find(tile, next_index.get(tile, 0))
+		if idx >= 0:
+			before[idx] = slot
+			next_index[tile] = idx + 1
+	# 同字牌可能分在不同列。倒序移除实际飞出的牌，避免其余牌换列。
+	removed.reverse()
+	for slot in removed:
+		_remove_from_hand(slot)
+	return before
 
 
 ## 出牌后才为新牌找位置。若插到同字牌之前，原有同字牌各自沿用自己的动画起点。

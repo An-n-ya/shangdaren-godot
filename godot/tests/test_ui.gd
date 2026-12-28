@@ -35,6 +35,7 @@ func _initialize() -> void:
 	await _check_merge_identical(v)
 	await _check_hand_layers(v)
 	await _check_draws(v)
+	await _check_peng_spacing(v)
 	await _check_duplicates(v)
 	await _check_claims(v)
 	_check(v.screen == "ready", "初始为准备界面")
@@ -746,6 +747,42 @@ func _check_draws(v) -> void:
 		_check(claim.type == kind and v._fx != null and v._fx.kind == "claim"
 			and v._fx.items.filter(func(item): return item.from == v.CENTER_RECT).size() == 1,
 			kind + " 成功时仍有一张牌从桌心移入明牌")
+
+
+func _check_peng_spacing(v) -> void:
+	v._demo_base()
+	v.set_process(false)
+	var grip: Vector3i = v._grip.values
+	v._grip.values = Vector3i(95, 50, 30)
+	v.game.hands[0] = [3, 3, 5, 8, 8, 10, 10, 15, 16, 20, 20, 23, 23]
+	v._hand_cols = [[3, 3, 5], [8, 8], [10, 10], [15, 16], [20, 20], [23, 23]]
+	v.game.river.append(8)
+	v.game.engine.river_seats.append(Rules.OPP2)
+	v.queue_redraw()
+	await _frames(2)
+	var gap := func():
+		return v._hand_cache[10][0].get_center().x - v._hand_cache[3][0].get_center().x
+	var initial: float = gap.call()
+	v.game.river.pop_back()
+	v.game.engine.river_seats.pop_back()
+	v.game.hands[0].erase(8)
+	v.game.hands[0].erase(8)
+	v.game.melds[0] = [{"type": "peng", "tiles": [8, 8, 8]}]
+	v.game.focus = {"tile": 8, "kind": "peng", "seat": 0, "seq": -2}
+	v.queue_redraw()
+	await _frames(2)
+	_check(is_equal_approx(initial, gap.call()), "碰千首帧孔、十两列保留原位")
+	v._focus_t = v._time - 0.65 * v.CLAIM_FLY
+	v.queue_redraw()
+	await _frames(2)
+	var middle: float = gap.call()
+	v._focus_t = v._time - v.CLAIM_FLY - 0.01
+	v.queue_redraw()
+	await _frames(2)
+	_check(initial > middle and middle > gap.call() and v._hand_cols.size() == 5,
+		"两张千飞出时两侧手牌逐渐收拢，落牌时补齐空列")
+	v._grip.values = grip
+	v.set_process(true)
 
 
 func _check_duplicates(v) -> void:

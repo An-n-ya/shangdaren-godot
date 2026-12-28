@@ -112,8 +112,10 @@ func _ready() -> void:
 	block.material = stock_mat
 	_stock.mesh = block
 	_stock.rotation.y = DECK_ANGLE
+	_stock.hide()
 	add_child(_stock)
 	_top.mesh = _mesh
+	_top.hide()
 	add_child(_top)
 	for i in 3:
 		var title := MeshInstance3D.new()
@@ -147,22 +149,35 @@ func deck_pose(n: int) -> Transform3D:
 	return Transform3D(back, DECK_POS + Vector3.UP * ((n - 1) * STOCK_LAYER))
 
 
+## _draw 中新建或复用的牌，须先把位姿同步给渲染器，避免闪出默认位置或旧牌位。
+func _reveal(node: MeshInstance3D) -> void:
+	if not node.visible:
+		node.force_update_transform()
+		node.show()
+
+
 func show_deck(count: int, opening: bool, t: float, scene_time := 0.0) -> void:
 	var remaining := count - 3 if opening else count
-	_top.visible = remaining > 0
-	_stock.visible = remaining > 1
 	if remaining > 0:
 		_top.transform = deck_pose(remaining)
+		_reveal(_top)
+	else:
+		_top.hide()
 	if remaining > 1:
 		var height := (remaining - 1) * STOCK_LAYER
 		_stock.scale.y = height
 		_stock.position = Vector3(DECK_POS.x, height * 0.5, DECK_POS.z)
+		_reveal(_stock)
+	else:
+		_stock.hide()
 	for i in 3:
 		var title := _titles[i]
-		title.visible = opening
 		if opening:
 			title.transform = title_pose(i, t, count, scene_time)
 			title.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON if t > 0.7 else GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			_reveal(title)
+		else:
+			title.hide()
 
 
 ## 先绕牌尾收拢，再将三张牌当作一叠翻扣。翻面后最靠近镜头的“大”在最下层。
@@ -207,6 +222,7 @@ func end_frame() -> void:
 func card(tile: int, pose: Transform3D, accent := 0, drawn := false, resting := true, stamp := Vector2.RIGHT) -> void:
 	if _used == _pool.size():
 		var obj := MeshInstance3D.new()
+		obj.hide()
 		obj.mesh = _mesh
 		var print_mat := ShaderMaterial.new()
 		print_mat.shader = PRINT
@@ -221,7 +237,6 @@ func card(tile: int, pose: Transform3D, accent := 0, drawn := false, resting := 
 		_pool.append(obj)
 	var instance := _pool[_used]
 	_used += 1
-	instance.show()
 	instance.transform = pose
 	var mat := instance.get_surface_override_material(0) as ShaderMaterial
 	mat.set_shader_parameter("tile", tile)
@@ -233,6 +248,7 @@ func card(tile: int, pose: Transform3D, accent := 0, drawn := false, resting := 
 	mat.set_shader_parameter("stamp", stamp)
 	instance.get_child(0).visible = resting
 	instance.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON if resting and pose.origin.y < 0.9 else GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_reveal(instance)
 
 
 func hand_pose(center: Vector2, angle := 0.0, layer := 0) -> Transform3D:

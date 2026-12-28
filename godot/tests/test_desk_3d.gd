@@ -116,6 +116,28 @@ func _initialize() -> void:
 		"最后一张牌落在桌面")
 	desk.show_deck(0, false, 1.0)
 	check(not desk._stock.visible and not desk._top.visible, "牌堆摸空后不再显示")
+	# 观察入树和显示瞬间，帧末检查无法发现先显示再定位的错误。
+	var entered := []
+	var shown := []
+	var observe := func(node: Node):
+		if node is MeshInstance3D:
+			entered.append(node.visible)
+			node.visibility_changed.connect(func():
+				if node.visible:
+					shown.append([node.transform, node.get_surface_override_material(0).get_shader_parameter("tile")]))
+	desk.child_entered_tree.connect(observe)
+	var start: Transform3D = desk.deck_pose(35)
+	var target: Transform3D = desk.hand_pose(Vector2(925, 520))
+	var used: int = desk._used
+	desk.fly(21, start, target, 0.0)
+	check(entered == [false] and shown.size() == 1 and shown[0][0].is_equal_approx(start) and shown[0][1] == 21,
+		"新增的福牌隐藏入树，首次显示时已在牌堆顶")
+	desk._used = used
+	desk.end_frame()
+	shown.clear()
+	desk.card(5, target)
+	check(shown == [[target, 5]], "复用隐藏牌时先更新位置和牌面，再显示")
+	desk.child_entered_tree.disconnect(observe)
 	view.game.stop_to_ready()
 	view.screen = "ready"
 	view._reduced_motion = true
