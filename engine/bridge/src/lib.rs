@@ -12,6 +12,7 @@ static PRESETS: LazyLock<[Rules; 3]> =
 #[derive(GodotClass)]
 #[class(init,base=RefCounted)]
 struct SdrNative {
+    tracker: sdr::danger::Tracker,
     policy: Option<sdr::policy::Policy>,
     signature: Vec<i32>,
     game: Option<Game<'static>>,
@@ -32,6 +33,7 @@ impl SdrNative {
             return false;
         };
         self.signature = r.signature();
+        self.tracker = Default::default();
         self.game = Some(g);
         self.ai = Some(Strategy::new(r));
         true
@@ -74,6 +76,23 @@ impl SdrNative {
         self.ai.as_mut().unwrap().decide(&view, v2) as i32
     }
     #[func]
+    fn supports_guests(&self, signature: PackedInt32Array) -> bool {
+        signature.as_slice() == sdr::bots::SIGNATURE
+    }
+    #[func]
+    fn guest_move(&mut self, seat: i32, id: i32) -> i32 {
+        if self.signature != sdr::bots::SIGNATURE || !(3..=5).contains(&id) {
+            return -1;
+        }
+        let Some(g) = &self.game else {
+            return -1;
+        };
+        let Some(v) = g.view(seat as usize) else {
+            return -1;
+        };
+        sdr::bots::choose(id as u8, g, &v, &self.tracker, self.ai.as_mut().unwrap()) as i32
+    }
+    #[func]
     fn advance(&mut self, indices: PackedInt32Array) -> PackedInt32Array {
         let Some(g) = self.game.as_mut() else {
             return PackedInt32Array::new();
@@ -91,7 +110,7 @@ impl SdrNative {
             };
             actions.push(a);
         }
-        if !g.step(&actions) {
+        if !self.tracker.step_game(g, &actions) {
             return PackedInt32Array::new();
         }
         let winner = g.result().and_then(|r| r.winner).map_or(-1, |w| w as i32);

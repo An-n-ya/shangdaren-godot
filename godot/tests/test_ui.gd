@@ -47,6 +47,14 @@ func _initialize() -> void:
 	await create_timer(v.CREATE_DURATION).timeout
 	await _frames(2)
 	_check(v.screen == "room" and not v._night._painting.region_enabled, "房间机位展示完整江景")
+	if v.game.engine.guest_error().is_empty():
+		v._guest_error = "模拟首次加载失败"
+		v._handle_tap(v.RoomDraw.CENTERS[2])
+		await _frames(2)
+		_check(v._guest_error.is_empty() and v._can_invite(3) and v._can_invite(4) and v._can_invite(5), "打开左席重查三个新版策略")
+		v._handle_tap(v.Guests.card(4).get_center())
+		await _frames(2)
+		_check(v._lineup[2] == 4, "红绡入座")
 	var room_time: float = v._scene_time
 	v._handle_tap(v.START_RECT.get_center())
 	var match_deadline: float = v._time + 5.0
@@ -54,6 +62,8 @@ func _initialize() -> void:
 		await process_frame
 	await _frames(2)
 	_check(v.screen == "table" and v.game.running, "匹配结束进入牌桌并开局")
+	if v._lineup[2] == 4:
+		_check(v.game.names[2] == "红绡" and v.game.seat_levels[2] == 4, "红绡使用 V6 争先")
 	_check(v._music.get_stream_playback() == music and not v._music.stream_paused, "进桌延续大厅音乐")
 	_check(v._scene_time > room_time and v._night._painting.region_enabled, "入桌后夜景继续，裁去桌下的江面")
 	_check(v._deal_active, "开局触发发牌动画")
@@ -353,12 +363,17 @@ func _check_grip(v) -> void:
 	v._handle_tap(Vector2(380, 458))
 	await _frames(2)
 	_check(v._settings_tab == v.SettingsTab.AI, "切到智能对局")
-	v._handle_tap(v.AI_V1.get_center())
+	v._handle_tap(Vector2(680, 230))
 	await _frames(2)
-	_check(v.game.ai_level == SdrGame.Strategy.Level.V1, "设置可切换到 V1 进张策略")
-	v._handle_tap(v.AI_V2.get_center())
+	_check(v._guest_slot == 2, "左席打开牌友选择")
+	v._handle_tap(v.Guests.card(0).get_center())
 	await _frames(2)
-	_check(v.game.ai_level == SdrGame.Strategy.Level.V2, "设置可切回 V2 收益策略")
+	_check(v._lineup[2] == 0 and v._guest_slot == 0, "小满入座")
+	v._handle_tap(Vector2(850, 230))
+	await _frames(2)
+	v._handle_tap(v.Guests.card(0).get_center())
+	await _frames(2)
+	_check(v._lineup[1] == 0 and v._lineup[2] != 0, "同名牌友换席")
 	var temp := FileAccess.create_temp(FileAccess.WRITE, "grip-test-", "cfg", true)
 	var path := temp.get_path_absolute()
 	temp.close()

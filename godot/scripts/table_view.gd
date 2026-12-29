@@ -14,6 +14,7 @@ var _replay_timer := 0.0
 var _replay_scrubbing := false
 var _previous_screen := ""
 var _replay_time := ""
+var _round_snapshot := PackedByteArray()
 var _profile: Profile
 var _profile_page := preload("res://scripts/profile_page.gd").new()
 var _scene_time := 0.0
@@ -69,6 +70,11 @@ var _vibrate := true
 var _rules_from_settings := false
 const Room := preload("res://scripts/room.gd")
 const RoomDraw := preload("res://scripts/room_draw.gd")
+var _net := preload("res://scripts/online.gd").new()
+var _digits := ""
+var _saved_room := ""
+var _dealer := 0
+var _online_round := 0
 var _room: Room
 var _matcher: Room.LocalMatcher
 var _arrivals := [-1.0, -1.0, -1.0]
@@ -97,11 +103,13 @@ var _fx: Variant = null
 const BOOK_INK := Color("33261c")
 const BOOK_MUTED := Color("755b40")
 const BOOK_LINE := Color("996d3e89")
-const TABLE_RECT := Rect2(134, 596, 154, 50)
-const SHARE_RECT := Rect2(304, 596, 110, 50)
+const TABLE_RECT := Rect2(134, 596, 112, 50)
+const REPLAY_RECT := Rect2(256, 596, 78, 50)
+const SHARE_RECT := Rect2(344, 596, 78, 50)
 const NEXT_RECT := Rect2(898, 591, 244, 60)
 const START_RECT := Rect2(484, 508, 312, 78)
-const RULES_RECT := Rect2(547, 604, 186, 58)
+const RULES_RECT := Rect2(1060, 10, 124, 42)
+const FRIENDS_RECT := Rect2(484, 601, 312, 68)
 const CREATE_DURATION := 0.94
 const ROOM_CAMERA := 0.43
 const MATCH_HOLD := 0.80
@@ -137,15 +145,16 @@ const GRIP_DONE := Rect2(876, 53, 100, 44)
 const GRIP_TRACK := Rect2(510, 139, 348, 0)
 const GRIP_ROWS := [["手牌弧度", "平直", "弯曲"], ["列内紧凑度", "宽松", "紧凑"], ["列间覆盖度", "分开", "重叠"]]
 const SAMPLE_HAND := [[0, 1, 2], [3, 4, 5], [6, 7, 8], [9, 9, 9, 9], [12, 13, 14], [15, 16], [18, 20]]
-const AI_V1 := Rect2(628, 214, 106, 44)
-const AI_V3 := Rect2(840, 214, 106, 44)
+const Guests := preload("res://scripts/guests.gd")
+var _guest_slot := 0
+var _guest_error := ""
+var _lineup := [0, 1, 0]
 const UNIT_TOGGLE_POS := Vector2(528, 236)
 var _coach := 0
 var _suggestion := ""
 var _suggested_tile := -1
 var _coach_key := []
 var _choosing_model := false
-const AI_V2 := Rect2(734, 214, 106, 44)
 
 var _hand_cols: Array = []
 var _hand_slots: Array = []
@@ -179,14 +188,58 @@ func _load_preferences() -> void:
 		_coach = clampi(config.get_value("ai", "coach", _coach), 0, 2)
 	if not game.policy.available() and game.ai_level == SdrGame.Strategy.Level.V3:
 		game.ai_level = SdrGame.Strategy.Level.V2
+	_guest_error = game.engine.guest_error()
+	var first := 5 if _guest_error.is_empty() else int(game.ai_level)
+	if config.has_section_key("ai", "level"):
+		first = game.ai_level
+	var second := 3 if _guest_error.is_empty() and first != 3 else (1 if first != 1 else 0)
+	_lineup = [0, int(config.get_value("ai", "right", first)), int(config.get_value("ai", "left", second))]
+	for slot in [1, 2]:
+		if not _can_invite(_lineup[slot]):
+			_lineup[slot] = 1
+	if _lineup[1] == _lineup[2]:
+		_lineup[2] = 0 if _lineup[1] == 1 else 1
 
 
-func _set_strategy(level: SdrGame.Strategy.Level) -> void:
-	if level == SdrGame.Strategy.Level.V3 and not game.policy.available():
-		_toast_msg("V3 不可用，请检查规则与模型")
+func _can_invite(id: int) -> bool:
+	if id < 0 or id >= Guests.NAMES.size():
+		return false
+	if id == 2:
+		return game.policy.available()
+	return id < 3 or _guest_error.is_empty()
+
+
+func _open_guests(slot: int) -> void:
+	if screen != "online" and not _guest_error.is_empty():
+		_guest_error = game.engine.guest_error()
+		if _guest_error.is_empty() and not game.policy.available():
+			game.policy.setup(game.engine)
+	_guest_slot = slot
+	_hot.clear()
+
+
+func _close_guests() -> void:
+	_guest_slot = 0
+	_hot.clear()
+
+
+func _invite(id: int) -> void:
+	if screen == "online":
+		_net.send({"op": "bot", "bot": id})
+	elif not _can_invite(id):
+		_toast_msg(_guest_error if id >= 3 else "未央的模型不可用，请检查设置中的模型")
 		return
-	game.ai_level = level
-	_save_preferences()
+	else:
+		var other := 3 - _guest_slot
+		if _lineup[other] == id:
+			_lineup[other] = _lineup[_guest_slot]
+		_lineup[_guest_slot] = id
+		_save_preferences()
+	_close_guests()
+
+
+func _bot_id() -> int:
+	return clampi(int(_net.state.get("bot", 1)), 0, Guests.NAMES.size() - 1)
 
 
 func _save_preferences() -> void:
@@ -202,6 +255,8 @@ func _save_preferences() -> void:
 	config.set_value("table", "vibrate", _vibrate)
 	config.set_value("table", "marks", _colorblind)
 	_grip.save_config(config)
+	config.set_value("ai", "right", _lineup[1])
+	config.set_value("ai", "left", _lineup[2])
 	config.set_value("ai", "coach", _coach)
 	config.set_value("ai", "level", SdrGame.Strategy.Level.keys()[game.ai_level])
 	if config.save(_preferences_path) != OK:
@@ -230,6 +285,12 @@ func _ready() -> void:
 		_music.play()
 	add_child(_sounds)
 	add_child(game)
+	_saved_room = _net.saved()
+	_net.snapshot.connect(_sync_online)
+	_net.notice.connect(_toast_msg)
+	_net.ended.connect(_online_ended)
+	game.turn_choice.connect(func(a: Dictionary): _net.choose(game, a))
+	game.claim_made.connect(func(kind: String): _net.choose(game, {"type": kind}))
 	game.round_event.connect(_on_round_event)
 	mouse_exited.connect(_clear_hover)
 	game.changed.connect(_on_changed)
@@ -304,6 +365,23 @@ func _open_replay(index: int) -> void:
 				replay_game.free()
 			_profile_page._message = "无法还原这局牌面"
 			return
+	_enter_replay(replay_ctrl, replay_game, row.time)
+
+
+func _replay_round() -> void:
+	var replay: RoundReplay
+	if _net.state.is_empty():
+		replay = RoundReplay.from_bytes(_round_snapshot)
+	elif _net.state.has("replay"):
+		replay = RoundReplay.from_online(_net.state.replay, game, _dealer)
+	if replay == null or replay.final_result.fan != game.result.fan or replay.final_result.winner_seat != game.result.winner_seat:
+		_toast_msg("无法还原这局回放")
+		return
+	_enter_replay(replay, replay.create_game(), "")
+	_replay_toggle_play()
+
+
+func _enter_replay(replay_ctrl: RoundReplay, replay_game: SdrGame, recorded_at: String) -> void:
 	_previous_screen = screen
 	_live_game = game
 	_replay = replay_ctrl
@@ -312,7 +390,7 @@ func _open_replay(index: int) -> void:
 	game = replay_game
 	add_child(game)
 	game.set_process(false)
-	_replay_time = row.time
+	_replay_time = recorded_at
 	_profile_page.hide()
 	_hot.clear()
 	_clear_interaction()
@@ -336,13 +414,18 @@ func _close_replay() -> void:
 	_replay_timer = 0.0
 	_replay_scrubbing = false
 	screen = _previous_screen
-	_focus_seq_seen = -1
+	_fx = null
+	_focus_seq_seen = game.focus.seq if game.focus != null else -1
 	_review = false
 	hide_result = false
 	_hot.clear()
 	_hand_cols.clear()
 	_hand_slots.clear()
-	_profile_page.show()
+	if screen == "table":
+		_start_score()
+		_skip_score()
+	else:
+		_profile_page.show()
 
 
 func _replay_seek(target: int, animate := false) -> void:
@@ -433,8 +516,9 @@ func _replay_scrub_to(x: float) -> void:
 
 
 func _on_round_event(event: Dictionary) -> void:
-	if event.kind == "finished":
+	if event.kind == "finished" and _net.state.is_empty():
 		var snapshot := RoundSnapshot.encode(game)
+		_round_snapshot = snapshot
 		if not _profile.record(game.result, game.names, snapshot):
 			_toast_msg("本局记录未能保存到本机")
 		elif snapshot.is_empty():
@@ -479,6 +563,7 @@ func _on_changed() -> void:
 			Input.vibrate_handheld(18)
 	if game.result != null and game.result_seq != _result_seq_seen:
 		_result_seq_seen = game.result_seq
+		_guest_slot = 0
 		if _editing_grip:
 			_finish_grip(false)
 		_start_score()
@@ -544,6 +629,10 @@ func _notification(what: int) -> void:
 
 func _process(delta: float) -> void:
 	_time += delta
+	_net.poll()
+	if not _net.state.is_empty() and game.running:
+		game.turn_remaining = maxf(0, game.turn_remaining - delta)
+		game.claim_remaining = maxf(0, game.claim_remaining - delta)
 	if not _reduced_motion:
 		_scene_time += delta
 	if _drag != null:
@@ -657,7 +746,8 @@ func _gui_input(event: InputEvent) -> void:
 
 ## 理牌只是本地展示，等待吃碰胡或对手出牌时也可以进行。
 func _can_drag_hand() -> bool:
-	return (screen == "table" and game != null and _live_game == null and game.running and game.result == null
+	return ((_net.state.is_empty() or (_net.connected and not _net.closing))
+		and screen == "table" and game != null and _live_game == null and game.running and game.result == null
 		and not hide_result and not _deal_active and not game.dealing
 		and not _draw_in_flight()
 		and not (_fx != null and _fx.kind == "discard" and _fx.join_index >= 0 and _fx_progress() < 1.0)
@@ -940,6 +1030,10 @@ func _drop_col_at(pos: Vector2) -> int:
 
 
 func _handle_tap(pos: Vector2) -> void:
+	if not _net.state.is_empty() and (not _net.connected or _net.closing):
+		if not _net.closing and Rect2(450, 309, 380, 80).has_point(pos):
+			_net.leave()
+		return
 	if screen == "table" and game.result != null and not hide_result and not _sealed:
 		_skip_score()
 		return
@@ -969,6 +1063,11 @@ func _draw() -> void:
 	_hot.clear()
 	_action_hits.clear()
 	var in_game := screen == "table"
+	for slot in [1, 2]:
+		var id: int = Guests.NAMES.find(game.names[slot]) if in_game else _lineup[slot]
+		if not _net.state.is_empty():
+			id = _bot_id() if _net.state.players[slot] == null else -1
+		_portraits.faces[slot] = Guests.face(id) if id >= 0 else slot
 	# 封面到房间先把题字牌落到牌堆。匹配结束后相机从同一机位继续俯向桌面。
 	var age := _time - _opening_t
 	var create := 0.0 if screen == "ready" else 1.0
@@ -1027,7 +1126,9 @@ func _draw() -> void:
 		_draw_ready(create)
 	if not in_game and not _editing_grip and _room != null and create > 0.60:
 		_draw_room(smoothstep(0.60, 1.0, create), opening)
-	if not _editing_grip and _live_game == null:
+	if screen in ["friends", "joining", "connecting", "online"]:
+		_draw_online()
+	elif not _editing_grip and _live_game == null:
 		_draw_side_buttons()
 	if in_game and game.result == null and not _show_rules and not _show_settings:
 		_draw_actions()
@@ -1049,8 +1150,14 @@ func _draw() -> void:
 				_add_hot(r, func(): hide_result = false)
 		else:
 			_draw_result()
-	if _updates.pending and not _update_acknowledged and not (_show_settings or _show_rules or _editing_grip):
+	if _guest_slot > 0:
+		Guests.draw(self, _guest_slot, _bot_id() if screen == "online" else _lineup[_guest_slot], screen == "online")
+	if _updates.pending and not _update_acknowledged and not (_show_settings or _show_rules or _editing_grip or _guest_slot > 0):
 		_draw_update_notice()
+	if not _net.state.is_empty() and (not _net.connected or _net.closing):
+		_hot.clear()
+		draw_rect(Rect2(0, 0, 1280, 720), Color("031821bb"))
+		_online_button(Rect2(450, 309, 380, 80), "正在离开…" if _net.closing else "正在重连 · 点此返回首页", _net.leave)
 	if _toast != "" and _time - _toast_t < 2.2:
 		var a: float = clamp(1.0 - (_time - _toast_t - 1.6) / 0.6, 0.0, 1.0)
 		var width := maxf(240, tw(_toast, 18) + 44)
@@ -1106,7 +1213,7 @@ func _draw_player(seat: int, av: Rect2, portrait: bool) -> void:
 	var visual := _visual_seat(seat)
 	var right := visual == Rules.OPP
 	var bottom := visual == Rules.ME
-	var dealer := seat == Rules.ME
+	var dealer := seat == _dealer
 	var center := av.get_center()
 	var panel := Rect2(center.x - (130 if right else 22), center.y - 29, 152, 58)
 	var active := _seat_active(seat)
@@ -1129,11 +1236,18 @@ func _draw_player(seat: int, av: Rect2, portrait: bool) -> void:
 		if game.dealing and seat == Rules.ME:
 			shown = _deal_order.slice(0, shown.size())
 		var hu: float = game.rules.analyze(shown, game.melds[seat]).hu
-		txt("%s / %s %s" % [_score_text(hu), _score_text(game.threshold(seat)), _unit_name()], x, panel.position.y + 47, 15, C_GOLD)
+		txt("%s / %s %s" % [_score_text(hu), _score_text(game.threshold(posmod(seat - _dealer, Rules.SEATS))), _unit_name()], x, panel.position.y + 47, 15, C_GOLD)
+	elif _replay == null and not _net.state.is_empty():
+		var player = _net.state.players[seat]
+		var status := "人机" if player == null else ("托管" if player.auto else ("重连中" if player.away else "明组 %d" % game.melds[seat].size()))
+		txt(status, x, panel.position.y + 47, 15, C_GOLD)
 	elif _replay != null:
 		txt("%d 张 · 明 %d" % [game.hands[seat].size(), game.melds[seat].size()], x, panel.position.y + 47, 14, Color("ced9c2"))
 	else:
-		txt("明组  %d" % game.melds[seat].size(), x, panel.position.y + 47, 15, Color("ced9c2"))
+		var style := ""
+		if not game.seat_levels.is_empty() and seat != Rules.ME:
+			style = Guests.STYLES[game.seat_levels[seat]] + " · "
+		txt(style + "明组 %d" % game.melds[seat].size(), x, panel.position.y + 47, 14, Color("ced9c2"))
 	if active and not game.can_self_hu and game.pending_claim == null and game.turn_remaining > 0:
 		var cx := panel.position.x - 32 if right else panel.end.x + 32
 		var cy := panel.get_center().y
@@ -1652,6 +1766,8 @@ func _draw_actions() -> void:
 		return
 	var remaining := game.turn_remaining if self_draw else game.claim_remaining
 	var duration := SdrGame.TURN_TIME if self_draw else SdrGame.CLAIM_TIME
+	if not _net.state.is_empty():
+		duration = 60.0 if self_draw else 30.0
 	var label := {"hu": "胡", "self": "自摸", "gang": _gang_name(), "peng": "碰", "chi": "吃", "pass": "过"}
 	var colors := {"hu": "ae301c", "self": "ae301c", "gang": "854724", "peng": "145253", "chi": "316444", "pass": "574735"}
 	for i in items.size():
@@ -1724,6 +1840,10 @@ func _start_match() -> void:
 	if screen != "room":
 		return
 	_hot.clear()
+	game.seat_levels = _lineup.duplicate()
+	print("SDR local seats ", Guests.NAMES[_lineup[2]], " / ", Guests.NAMES[_lineup[1]])
+	for slot in [1, 2]:
+		_room.bot_names[slot] = Guests.NAMES[_lineup[slot]]
 	_matcher = Room.LocalMatcher.new(_room.begin_match())
 	_match_t = _time
 	screen = "matching"
@@ -1790,6 +1910,9 @@ func _start_opening() -> void:
 
 
 func _return_to_room() -> void:
+	if not _net.state.is_empty():
+		_net.leave(game.running)
+		return
 	_show_settings = false
 	_deal_active = false
 	_hot.clear()
@@ -1818,11 +1941,13 @@ func _draw_ready(t: float) -> void:
 		var tint := Color(1, 1, 1, 1.0 - fade)
 		for x in [456, 748]:
 			rrect(Rect2(x, 464 + dy, 76, 1), TRIM * tint, 0)
-		txt_c("绍胡  ·  三人练习", 640, 472 + dy, 22, C_CREAM * tint)
+		txt_c("清江茶室  ·  绍胡", 640, 472 + dy, 22, C_CREAM * tint)
 		draw_lacquer_button(Rect2(START_RECT.position + Vector2.DOWN * dy, START_RECT.size),
-			"创建房间", 36, tint.a)
-		txt_c("玩法说明", 640, 638 + dy, 20, C_CREAM * tint)
-		rrect(Rect2(598, 648 + dy, 84, 1), TRIM * tint, 0)
+			"单机练习", 36, tint.a)
+		rrect(FRIENDS_RECT, Color("103c38f5") * tint, 16, C_GOLD * tint, 2)
+		txt_c("好友对局" if _saved_room.is_empty() else "好友对局 · 继续", 640, 645, 29, C_CREAM * tint)
+		rrect(RULES_RECT, PANEL * tint, 10, TRIM * tint, 1)
+		txt_c("玩法说明", RULES_RECT.get_center().x, 37, 17, C_CREAM * tint)
 	if screen == "ready":
 		var badge := Rect2(24, 22, 226, 74)
 		rrect(badge, PANEL, 37, TRIM, 1)
@@ -1832,6 +1957,7 @@ func _draw_ready(t: float) -> void:
 		txt_r("档案", 230, 53, 15, C_GOLD)
 		_add_hot(badge, _profile_page.open.bind(_profile))
 		_add_hot(START_RECT, _create_room)
+		_add_hot(FRIENDS_RECT, _friends)
 		_add_hot(RULES_RECT, _open_rules)
 
 
@@ -1863,7 +1989,7 @@ func _draw_room(reveal: float, opening: float) -> void:
 		RoomDraw.controls(self, alpha)
 		draw_lacquer_button(Rect2(START_RECT.position + Vector2.DOWN * dy, START_RECT.size),
 			"开始匹配", 36, alpha)
-		txt_c("空位将自动补入人机", 640, 631 + dy, 19, C_CREAM * tint)
+		txt_c("点左右头像，挑选同桌牌友", 640, 631 + dy, 19, C_CREAM * tint)
 		if screen == "room":
 			_add_hot(Rect2(RoomDraw.CENTERS[Rules.ME] - Vector2(90, 78), Vector2(180, 208)), _profile_page.open.bind(_profile))
 			_add_hot(RoomDraw.BACK, _leave_room)
@@ -1877,8 +2003,14 @@ func _draw_room(reveal: float, opening: float) -> void:
 		_draw_table_panels(smoothstep(0.60, 1.0, opening), false)
 	for seat in Rules.SEATS:
 		var member := _room.seats[seat]
+		if screen == "room" and seat != Rules.ME and member == null:
+			var id: int = _lineup[seat]
+			member = Room.Member.new(Room.IDS[seat], Guests.NAMES[id], true)
+			var home: Vector2 = RoomDraw.CENTERS[seat]
+			_online_button(Rect2(home.x - 104, 461, 208, 48), Guests.STYLES[id] + "  ·  换人", _open_guests.bind(seat))
+			_add_hot(Rect2(home - Vector2(108, 90), Vector2(216, 230)), _open_guests.bind(seat))
 		var arrival := 0.0 if member == null else 1.0
-		if member != null and member.bot and not _reduced_motion:
+		if screen != "room" and member != null and member.bot and not _reduced_motion:
 			arrival = smoothstep(0.0, 0.28, _time - _arrivals[seat])
 		RoomDraw.seat(self, _portraits, seat, member, _avatar_rect(seat),
 			alpha if returning else reveal, travel, arrival, waiting, _scene_time)
@@ -2011,10 +2143,10 @@ func _update_coach() -> void:
 	if a.is_empty() or not game.policy.available():
 		return
 	_suggested_tile = a.tile if a.type == "discard" else -1
-	_suggestion = "V3  " + _action_text(a)
+	_suggestion = "未央  " + _action_text(a)
 	if _coach == 2:
 		var b := game.strategy_action(0, SdrGame.Strategy.Level.V2)
-		_suggestion += "　│　V2  " + _action_text(b)
+		_suggestion += "　│　砚书  " + _action_text(b)
 
 
 func _apply_model(path: String) -> void:
@@ -2024,7 +2156,7 @@ func _apply_model(path: String) -> void:
 	if game.engine.has_native_state():
 		game.policy.attach(game.engine)
 	_coach_key.clear()
-	_toast_msg("已切换到 SDRNet v%d" % game.policy.version)
+	_toast_msg("未央已换用新模型" if game.policy.custom else "未央已恢复内置模型")
 
 
 func _picked_model(ok: bool, paths: PackedStringArray, _filter: int) -> void:
@@ -2090,7 +2222,7 @@ func _draw_settings() -> void:
 	if screen == "table":
 		var back := Rect2(308, 534, 144, 52)
 		rrect(back, Color(1, 1, 1, 0.06), 26, TRIM, 1)
-		_setting_choice(back, "返回房间", false, _return_to_room)
+		_setting_choice(back, "返回房间" if _net.state.is_empty() else "离开并托管", false, _return_to_room)
 	if _updates.pending:
 		txt("新版 %d 已下载" % _updates.pending, 490, 554, 18, C_GOLD)
 		txt("完全退出游戏再打开即可生效", 490, 580, 17, C_CREAM)
@@ -2113,22 +2245,24 @@ func _settings_link(rect: Rect2, label: String, action: String, fn: Callable) ->
 
 
 func _draw_ai_settings() -> void:
-	txt("对手策略", 528, 243, 19, C_CREAM)
-	rrect(AI_V1.merge(AI_V3).grow(3), Color("091f1d"), 12, TRIM, 1)
-	var v1 := SdrGame.Strategy.Level.V1
-	var v2 := SdrGame.Strategy.Level.V2
-	var v3 := SdrGame.Strategy.Level.V3
-	_setting_choice(AI_V1, "V1 进张", game.ai_level == v1, _set_strategy.bind(v1))
-	_setting_choice(AI_V2, "V2 收益", game.ai_level == v2, _set_strategy.bind(v2))
-	_setting_choice(AI_V3, "V3 智能", game.ai_level == v3 and game.policy.available(), _set_strategy.bind(v3))
+	txt("单机牌友", 528, 243, 19, C_CREAM)
+	for slot in [2, 1]:
+		var id: int = _lineup[slot]
+		var r := Rect2(625 + (2 - slot) * 165, 207, 157, 58)
+		rrect(r, Color("19443c"), 12, TRIM, 1)
+		_portraits.draw(self, slot, r.position + Vector2(29, 29), 20, Portraits.Mood.IDLE, 0, 1, Guests.face(id))
+		txt(("左 · " if slot == 2 else "右 · ") + Guests.NAMES[id], r.position.x + 60, 243, 18, C_CREAM)
+		_add_hot(r, _open_guests.bind(slot))
+	if screen == "table" and _net.state.is_empty():
+		txt("更换牌友后，返回房间重新匹配生效", 528, 287, 15, C_GOLD)
 	txt("出牌提示", 528, 325, 19, C_CREAM)
 	rrect(Rect2(625, 293, 324, 50), Color("091f1d"), 12, TRIM, 1)
 	for i in 3:
-		_setting_choice(Rect2(628 + i * 106, 296, 106, 44), ["关闭", "V3 提示", "双版对比"][i], _coach == i, _choose_coach.bind(i))
+		_setting_choice(Rect2(628 + i * 106, 296, 106, 44), ["关闭", "未央提示", "两人对比"][i], _coach == i, _choose_coach.bind(i))
 	draw_line(Vector2(528, 368), Vector2(946, 368), TRIM)
-	txt("策略模型", 528, 407, 19, C_CREAM)
+	txt("未央与提示", 528, 407, 19, C_CREAM)
 	var source := "导入" if game.policy.custom else "内置"
-	var label := "%s · SDRNet v%d" % [source, game.policy.version] if game.policy.available() else "模型不兼容 · 使用 V2"
+	var label := source + "模型" if game.policy.available() else "模型不兼容，改用砚书"
 	txt_r(label, 946, 407, 16, C_GOLD)
 	rrect(Rect2(528, 428, 418, 52), Color("1c4039"), 12, TRIM, 1)
 	draw_line(Vector2(737, 438), Vector2(737, 470), TRIM)
@@ -2328,7 +2462,7 @@ func _draw_settlement_hand(seat: int, y: float) -> void:
 	_portraits.draw(self, seat, Vector2(173, y + 39), 39, mood)
 	txt(game.names[seat], 232, y + 24, 21, BOOK_INK)
 	var hu: float = game.result.hu if seat == game.result.winner_seat else game.rules.analyze(game.hands[seat], game.melds[seat]).hu
-	txt("%s · %s" % ["庄" if seat == Rules.ME else "闲", _qty_text(hu)], 232, y + 53, 15, BOOK_MUTED)
+	txt("%s · %s" % ["庄" if seat == _dealer else "闲", _qty_text(hu)], 232, y + 53, 15, BOOK_MUTED)
 	var x := 327.0
 	var cols := _result_columns(seat)
 	var tile_count := 0
@@ -2361,7 +2495,7 @@ func _draw_bill(columns: Array) -> void:
 			txt(_group_label(col), 886, y, 20, BOOK_INK)
 			txt_r(_signed_qty_text(col.hu), 1138, y, 19, C_INK_RED)
 			y += step
-		txt("%s起胡线   %s" % ["庄家" if res.winner_seat == Rules.ME else "闲家", _qty_text(res.threshold)], 886, 440, 17, BOOK_MUTED)
+		txt("%s起胡线   %s" % ["庄家" if res.winner_seat == _dealer else "闲家", _qty_text(res.threshold)], 886, 440, 17, BOOK_MUTED)
 	rrect(Rect2(886, 461, 252, 1), BOOK_LINE, 0)
 	txt("合计", 886, 507, 22, BOOK_INK)
 	txt_r(_qty_text(res.hu), 1138, 508, 32, C_INK_RED, BRUSH)
@@ -2407,18 +2541,25 @@ func _draw_result() -> void:
 		txt_c("轻点跳过", 640, 628, 18, BOOK_MUTED)
 		return
 	txt_r("本局  " + _signed_qty_text(res.fan), 874, 616, 18, C_INK_RED if res.fan > 0 else BOOK_INK)
-	if _live_game != null:
+	if _live_game != null and _previous_screen != "table":
 		txt_r("积分  " + _signed_hu_text(res.fan), 874, 642, 17, BOOK_MUTED)
 		txt("历史对局", 578, 615, 16, BOOK_MUTED)
 		txt(_replay_time, 578, 641, 16, BOOK_MUTED)
+	elif not _net.state.is_empty():
+		txt_r("好友局 · 不计入单机积分", 874, 642, 15, BOOK_MUTED)
 	else:
 		txt_r("积分 %s  共 %s" % [_signed_hu_text(res.fan), _num_text(_profile.points)], 874, 642, 15, BOOK_MUTED)
 	var back := Rect2(575, 596, 124, 50)
 	var buttons := [TABLE_RECT, SHARE_RECT]
 	var labels := ["回放对局" if _replay != null else "查看牌桌", "分享"]
 	if _live_game == null:
+		var can_replay := RoundSnapshot.is_replay(_round_snapshot) if _net.state.is_empty() else _net.state.has("replay")
+		if can_replay:
+			buttons.append(REPLAY_RECT)
+			labels.append("回放")
+			_add_hot(REPLAY_RECT, _replay_round)
 		buttons.append(back)
-		labels.append("返回房间")
+		labels.append("返回房间" if _net.state.is_empty() else "离开房间")
 		_add_hot(back, _return_to_room)
 	if not res.draw:
 		buttons.append(REVIEW_RECT)
@@ -2432,8 +2573,20 @@ func _draw_result() -> void:
 		hide_result = true)
 	_add_hot(SHARE_RECT, _share_result)
 	if _live_game != null:
-		draw_lacquer_button(NEXT_RECT, "返回记录", 30)
+		draw_lacquer_button(NEXT_RECT, "返回结算" if _previous_screen == "table" else "返回记录", 30)
 		_add_hot(NEXT_RECT, _close_replay)
+		return
+	if not _net.state.is_empty():
+		var label := _ready_label()
+		if int(_net.state.host) == 0:
+			var waiting := 0
+			for p in _net.state.players.slice(1):
+				if p != null and (not p.ready or p.away):
+					waiting += 1
+			if waiting:
+				label = "等 %d 人准备" % waiting
+		draw_lacquer_button(NEXT_RECT, label, 25)
+		_add_hot(NEXT_RECT, _net.ready)
 		return
 	draw_lacquer_button(NEXT_RECT, "下一局", 30)
 	_add_hot(NEXT_RECT, func():
@@ -2448,14 +2601,16 @@ func _fx_progress() -> float:
 	if _fx.kind == "draw":
 		dur = maxf(0.001, SdrGame.DRAW_FLIGHT * game.sleep_scale)
 	elif _fx.kind == "discard":
-		dur = SdrGame.DISCARD_FLIGHT if _fx.seat == Rules.ME else SdrGame.AI_DISCARD_FLIGHT
+		dur = SdrGame.DISCARD_FLIGHT if _fx.seat == _view_seat() else SdrGame.AI_DISCARD_FLIGHT
 		if _fx.release != null:
 			dur = 0.28
+	if _replay != null:
+		dur /= _replay.speed()
 	return clamp((_time - _focus_t) / dur, 0.0, 1.0)
 
 
 func _draw_in_flight() -> bool:
-	return _fx != null and _fx.kind == "draw" and _fx_progress() < 1.0
+	return _fx != null and _fx.kind == "draw" and _fx.seat == _view_seat() and _fx_progress() < 1.0
 
 
 func _fx_hides_meld(seat: int, mi: int) -> bool:
@@ -2487,8 +2642,7 @@ func _build_fx() -> void:
 	var tile: int = int(game.focus.tile)
 	var seat: int = int(game.focus.seat) if game.focus.has("seat") else Rules.ME
 	var bottom := _view_seat()
-	# 只有下方视角摸牌播放从牌墙入手的动画，对手摸牌保持静默。
-	if kind == "draw" and seat == bottom:
+	if kind == "draw" and (seat == bottom or _replay != null):
 		_fx = {"kind": "draw", "tile": tile, "seat": seat}
 	elif kind == "discard":
 		var from_rect: Rect2
@@ -2702,6 +2856,8 @@ func _draw_replay_opponent_hands() -> void:
 			var ry := box.position.y + 6.0 + row * (card_h + 4.0)
 			var cr := Rect2(rx, ry, card_w, card_h)
 			if i == drawn_idx:
+				if _fx != null and _fx.kind == "draw" and _fx.seat == seat and _fx_progress() < 1.0:
+					continue
 				rrect(cr.grow(2.0), Color.TRANSPARENT, 3, C_GOLD, 2)
 			draw_card_head(cr, hand[i], game.rules.is_jing(hand[i]))
 
@@ -2716,7 +2872,7 @@ func _draw_replay_pill(rect: Rect2, label: String, active := false, enabled := t
 
 func _draw_replay_bar() -> void:
 	# 顶部左右：返回战绩 与 视角切换
-	_draw_replay_pill(REPLAY_BACK, "返回战绩")
+	_draw_replay_pill(REPLAY_BACK, "返回结算" if _previous_screen == "table" else "返回战绩")
 	_add_hot(REPLAY_BACK, _close_replay)
 	_draw_replay_pill(REPLAY_VIEW, "视角 · " + _replay.perspective_label(), _replay.perspective != RoundReplay.GOD_VIEW)
 	_add_hot(REPLAY_VIEW, _replay_cycle_perspective)
@@ -2765,7 +2921,11 @@ func _draw_replay_bar() -> void:
 	_draw_replay_pill(b_end, "查看结算" if at_end else "结局", at_end)
 	_add_hot(b_play, _replay_toggle_play)
 	_add_hot(b_speed, func():
-		_replay.cycle_speed()
+		# 换速时保持当前步骤和飞牌的相对进度，避免减速后已落桌的牌再次飞起。
+		var old_speed := _replay.speed()
+		var speed_ratio := old_speed / _replay.cycle_speed()
+		_replay_timer *= speed_ratio
+		_focus_t = _time - (_time - _focus_t) * speed_ratio
 		queue_redraw())
 	if not at_start:
 		_add_hot(b_prev, _replay_step_prev)
@@ -2780,13 +2940,24 @@ func _draw_replay_bar() -> void:
 
 
 func _draw_action_fx() -> void:
-	if _fx == null or game.result != null or hide_result:
+	if _fx == null or game.result != null:
 		return
 	var p := _fx_progress()
 	if _fx.kind == "draw":
-		if p < 1.0 and _fx.has("target"):
-			var target := _desk.hand_pose(_fx.target.rect.get_center())
-			_desk.fly(_fx.tile, _desk.deck_pose(game.wall + 1), target, smoothstep(0, 1, p))
+		if p >= 1.0:
+			return
+		var target: Transform3D
+		var tile: int = _fx.tile
+		if _fx.seat != _view_seat():
+			target = _opponent_origin(_fx.seat)
+			if _replay.perspective != RoundReplay.GOD_VIEW:
+				target.basis *= Basis(Vector3.FORWARD, PI)
+				tile = 0
+		elif _fx.has("target"):
+			target = _desk.hand_pose(_fx.target.rect.get_center())
+		else:
+			return
+		_desk.fly(tile, _desk.deck_pose(game.wall + 1), target, smoothstep(0, 1, p))
 		return
 	if _fx.kind == "discard" and p < 1.0 and _fx.has("target"):
 		# 等打出的牌离开手牌，再从右侧飞到空位上方，复用开局的插入动作。
@@ -2818,6 +2989,7 @@ func _draw_deal_cards() -> void:
 
 
 func _begin_game() -> void:
+	_round_snapshot = PackedByteArray()
 	_hot.clear()
 	_clear_interaction()
 	_release = null
@@ -2832,7 +3004,8 @@ func _begin_game() -> void:
 	_drag = null
 	_press = null
 	_deal_backs.clear()
-	game.start()
+	if _net.state.is_empty():
+		game.start()
 	_deal_active = game.dealing
 
 
@@ -2876,6 +3049,7 @@ func _argument(prefix: String) -> String:
 
 
 func _demo_base() -> void:
+	_round_snapshot = PackedByteArray()
 	_clear_interaction()
 	_release = null
 	screen = "table"
@@ -3051,3 +3225,157 @@ func _run_demo(demo: String, shot: String) -> void:
 		var img := get_viewport().get_texture().get_image()
 		img.save_png(shot)
 		get_tree().quit()
+
+
+func _friends() -> void:
+	_hot.clear()
+	_digits = ""
+	screen = "friends"
+
+
+func _enter_online(op: String) -> void:
+	if op == "join" and _digits.length() != 6:
+		_toast_msg("请输入六位房间号")
+		return
+	_hot.clear()
+	screen = "connecting"
+	_net.enter(op, _profile.nickname, _saved_room if op == "resume" else _digits)
+
+
+func _online_ended() -> void:
+	_close_guests()
+	if _replay != null:
+		_close_replay()
+	_saved_room = _net.saved()
+	_online_round = 0
+	_dealer = 0
+	_show_settings = false
+	_show_rules = false
+	hide_result = false
+	_fx = null
+	_hot.clear()
+	_clear_interaction()
+	game.stop_to_ready()
+	game.names = Room.NAMES.duplicate()
+	_apply_profile()
+	screen = "ready"
+
+
+func _sync_online(data: Dictionary) -> void:
+	if _replay != null:
+		# 同局的准备、心跳和重连快照不能覆盖回放。下一局开局时自动回桌。
+		if _online_round == int(data.round) and data.has("game"):
+			return
+		_close_replay()
+	_dealer = int(data.dealer)
+	for s in 3:
+		var p = data.players[s]
+		game.names[s] = _online_name(s) if p != null else Guests.NAMES[_bot_id()]
+	if _guest_slot and (data.has("game") or int(data.host) != 0 or not data.players.has(null)):
+		_close_guests()
+	if not data.has("game"):
+		screen = "online"
+		return
+	if _online_round != int(data.round):
+		_online_round = int(data.round)
+		game.stop_to_ready()
+		_begin_game()
+	_net.apply(game, data)
+
+
+func _online_name(seat: int) -> String:
+	var people: Array = _net.state.players
+	var nickname: String = people[seat].name
+	for other in 3:
+		if other != seat and ((people[other] != null and people[other].name == nickname) or (people[other] == null and Guests.NAMES[_bot_id()] == nickname)):
+			return nickname.left(3) + str(posmod(seat - _dealer, 3) + 1)
+	return nickname
+
+
+func _ready_label() -> String:
+	var d := _net.state
+	if int(d.host) == 0:
+		return "开始游戏" if int(d.round) == 0 else "开始下一局"
+	if d.players[0].ready:
+		return "取消准备"
+	return "准备" if int(d.round) == 0 else "准备下一局"
+
+
+func _online_button(r: Rect2, label: String, fn: Callable) -> void:
+	rrect(r, Color("103833fa"), 13, TRIM, 1)
+	txt_c(label, r.get_center().x, r.get_center().y + 9, 24, C_CREAM)
+	_add_hot(r, fn)
+
+
+func _keypad(key: String) -> void:
+	if key == "删除":
+		_digits = _digits.left(maxi(0, _digits.length() - 1))
+	elif key == "加入":
+		_enter_online("join")
+	elif _digits.length() < 6:
+		_digits += key
+
+
+func _draw_online() -> void:
+	draw_rect(Rect2(0, 0, 1280, 720), Color("041e24a6"))
+	var back := Rect2(32, 26, 164, 58)
+	if screen == "connecting":
+		RoomDraw.header(self, "清江茶室", "正在连接牌桌…", 1, 0)
+		_online_button(back, "取消", _net.leave)
+	elif screen == "friends":
+		RoomDraw.header(self, "好友对局", "恩施绍胡  ·  两人加人机，或三位好友同桌", 1, 0)
+		_online_button(back, "返回", func(): screen = "ready")
+		var make := Rect2(462, 245, 356, 82)
+		draw_lacquer_button(make, "创建房间", 34)
+		_add_hot(make, _enter_online.bind("create"))
+		_online_button(Rect2(462, 357, 356, 78), "输入房间号", func(): screen = "joining")
+		if not _saved_room.is_empty():
+			_online_button(Rect2(462, 462, 356, 74), "返回上次房间  " + _saved_room, _enter_online.bind("resume"))
+			txt_c("进入其他房间后，将放弃上次的座位", 640, 596, 19, C_CREAM)
+		else:
+			txt_c("点击首页头像可修改昵称", 640, 612, 19, C_CREAM)
+	elif screen == "joining":
+		_online_button(back, "返回", _friends)
+		RoomDraw.header(self, "加入房间", "请输入好友的六位房间号", 1, 0)
+		for i in 6:
+			var x := 440 + 80 * i
+			rrect(Rect2(x - 33, 188, 66, 76), PANEL, 10, TRIM, 1)
+			if i < _digits.length():
+				txt_c(_digits[i], x, 239, 38, C_GOLD)
+		var keys := ["1","2","3","4","5","6","7","8","9","删除","0","加入"]
+		for i in keys.size():
+			var key: String = keys[i]
+			var r := Rect2(406 + i % 3 * 160, 300 + floori(i / 3.0) * 90, 148, 76)
+			if key == "加入":
+				draw_lacquer_button(r, key, 26)
+				_add_hot(r, _keypad.bind(key))
+			else:
+				_online_button(r, key, _keypad.bind(key))
+	else:
+		var d := _net.state
+		_online_button(back, "离开房间", _net.leave)
+		RoomDraw.header(self, "好友茶桌", "房间号", 1, 0)
+		txt_c(d.room, 640, 208, 46, C_GOLD)
+		_online_button(Rect2(770, 155, 110, 54), "复制", func():
+			DisplayServer.clipboard_set(d.room)
+			_toast_msg("房间号已复制"))
+		for s in 3:
+			var p = d.players[s]
+			var member = Room.Member.new(str(s), _online_name(s)) if p != null else null
+			RoomDraw.seat(self, _portraits, s, member, _avatar_rect(s), 1, 0, 0 if p == null else 1, false, _scene_time, int(d.host))
+			if p != null:
+				var status := "房主" if s == int(d.host) else ("已准备" if p.ready else "待准备")
+				txt_c("正在重连" if p.away else status, RoomDraw.CENTERS[s].x, 483, 20, C_GOLD)
+		draw_lacquer_button(START_RECT, _ready_label(), 32)
+		_add_hot(START_RECT, _net.ready)
+		if d.players.has(null) and d.has("bot"):
+			var id := _bot_id()
+			var r := Rect2(429, 605, 422, 68)
+			rrect(r, Color("103833fa"), 18, TRIM, 1)
+			_portraits.draw(self, 1, Vector2(472, 639), 24, Portraits.Mood.IDLE, 0, 1, Guests.face(id))
+			txt("两人补位  ·  %s  %s" % [Guests.NAMES[id], Guests.STYLES[id]], 516, 647, 20, C_CREAM)
+			if int(d.host) == 0:
+				txt_r("换人", 825, 647, 21, C_GOLD)
+				_add_hot(r, _open_guests.bind(1))
+		else:
+			txt_c("好友准备后由房主开局", 640, 636, 20, C_CREAM)

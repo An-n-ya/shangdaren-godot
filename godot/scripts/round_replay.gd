@@ -24,6 +24,7 @@ var speed_index := 1
 var perspective := GOD_VIEW
 var _checkpoints := {}
 var _focus_seq := 0
+var _dealer := 0
 
 
 static func from_bytes(bytes: PackedByteArray):
@@ -39,6 +40,23 @@ static func from_bytes(bytes: PackedByteArray):
 	if not replay._build_timeline():
 		return null
 	return replay
+
+
+## 联机按服务端座次裁决，展示时才旋转到本家，保留同时响应的优先级。
+static func from_online(data: Dictionary, game: SdrGame, dealer: int):
+	var replay = new()
+	replay.config = game.rules.config
+	replay.game_no = game.game_no
+	replay.names = game.names.duplicate()
+	replay._dealer = dealer
+	replay.deck.assign(data.deck)
+	if not replay._build_timeline(data.decisions):
+		return null
+	return replay
+
+
+func _local(seat: int) -> int:
+	return (seat + _dealer) % Rules.SEATS if seat >= 0 else seat
 
 
 func total_steps() -> int:
@@ -100,8 +118,8 @@ func _describe(ev: Dictionary, eng: RoundEngine) -> String:
 		if eng.result == null or eng.result.draw:
 			return "流局"
 		var winner: int = eng.result.winner_seat
-		return "%s %s" % [names[winner], "自摸胡牌" if eng.result.self_draw else "接胡"]
-	var who: String = names[ev.seat]
+		return "%s %s" % [names[_local(winner)], "自摸胡牌" if eng.result.self_draw else "接胡"]
+	var who: String = names[_local(ev.seat)]
 	var tile_ch := Rules.char_of(ev.tile) if ev.get("tile", -1) >= 0 else ""
 	match kind:
 		"draw":
@@ -121,7 +139,7 @@ func _describe(ev: Dictionary, eng: RoundEngine) -> String:
 
 
 ## 推进引擎直到产生下一个可见步骤（自动跳过发牌与无人响应的 CLAIM 过牌）。
-func _advance_one(eng: RoundEngine, action_idx: int) -> Dictionary:
+func _advance_one(eng: RoundEngine, action_idx: int, decisions: Array = []) -> Dictionary:
 	while eng.phase != Phase.FINISHED:
 		var before_phase := eng.phase
 		var before_seat := eng.current_seat
@@ -129,6 +147,18 @@ func _advance_one(eng: RoundEngine, action_idx: int) -> Dictionary:
 		if before_phase in [Phase.DEAL, Phase.DRAW]:
 			ev = eng.step()
 		else:
+			if action_idx < decisions.size():
+				var codes: Array = decisions[action_idx]
+				var seats := eng.actors()
+				if codes.size() != seats.size():
+					return {}
+				var batch := []
+				for j in seats.size():
+					var action := SdrGame.NativeRound.decode_action(seats[j], int(codes[j]), eng.phase, eng.melds)
+					if action.is_empty():
+						return {}
+					batch.append(action)
+				actions.append(batch)
 			if action_idx >= actions.size():
 				return {}
 			ev = eng.step(actions[action_idx])
@@ -145,7 +175,7 @@ func _advance_one(eng: RoundEngine, action_idx: int) -> Dictionary:
 	return {}
 
 
-func _build_timeline() -> bool:
+func _build_timeline(decisions: Array = []) -> bool:
 	var eng := RoundEngine.new(Rules.new(config))
 	if not eng.start(deck):
 		return false
@@ -154,28 +184,32 @@ func _build_timeline() -> bool:
 			return false
 	events.clear()
 	_checkpoints.clear()
-	var start_ev := {"kind": "start", "seat": Rules.ME, "tile": -1, "text": "开局", "key": false}
+	var start_ev := {"kind": "start", "seat": _dealer, "tile": -1, "text": "开局", "key": false}
 	events.append(start_ev)
 	_checkpoints[0] = {"engine": eng.fork(), "action_idx": 0, "last_draw": {}}
 	var action_idx := 0
 	var last_draw := {}
 	while eng.phase != Phase.FINISHED:
-		var res := _advance_one(eng, action_idx)
+		var res := _advance_one(eng, action_idx, decisions)
 		if res.is_empty():
 			return false
 		action_idx = res.action_idx
 		var ev: Dictionary = res.event.duplicate()
 		if ev.kind == "draw":
-			last_draw = ev
+			last_draw = res.event
 		ev.text = _describe(ev, eng)
 		ev.key = ev.kind in ["chi", "peng", "gang", "pass", "finished"]
+		ev.seat = _local(ev.seat)
 		events.append(ev)
 		var idx := events.size() - 1
 		if idx % CHECKPOINT_INTERVAL == 0 or eng.phase == Phase.FINISHED:
 			_checkpoints[idx] = {"engine": eng.fork(), "action_idx": action_idx, "last_draw": last_draw.duplicate()}
-	if eng.result == null:
+	if eng.result == null or action_idx != actions.size() or action_idx < decisions.size():
 		return false
 	final_result = eng.result.duplicate(true)
+	final_result.winner_seat = _local(final_result.winner_seat)
+	if _dealer != 0:
+		final_result.fan = final_result.hu if final_result.winner_seat == Rules.ME else -final_result.hu
 	final_result.winner_name = "" if final_result.draw else names[final_result.winner_seat]
 	return true
 
@@ -215,14 +249,18 @@ func _apply_to_game(eng: RoundEngine, last_draw: Dictionary, game: SdrGame, anim
 	var target_eng := game.engine
 	target_eng.backend = null
 	target_eng.rules = eng.rules
-	target_eng.hands = eng.hands.duplicate(true)
-	target_eng.melds = eng.melds.duplicate(true)
+	for s in Rules.SEATS:
+		target_eng.hands[_local(s)] = eng.hands[s].duplicate()
+		target_eng.melds[_local(s)] = eng.melds[s].duplicate(true)
 	target_eng.river = eng.river.duplicate()
 	target_eng.river_seats = eng.river_seats.duplicate()
+	if _dealer != 0:
+		for i in target_eng.river_seats.size():
+			target_eng.river_seats[i] = _local(eng.river_seats[i])
 	target_eng.wall_tiles = eng.wall_tiles.duplicate()
 	target_eng.phase = eng.phase
-	target_eng.current_seat = eng.current_seat
-	target_eng.result = eng.result.duplicate(true) if eng.result != null else null
+	target_eng.current_seat = _local(eng.current_seat)
+	target_eng.result = final_result.duplicate(true) if eng.result != null else null
 	target_eng._dealt = eng._dealt
 
 	game.game_no = game_no
@@ -240,11 +278,10 @@ func _apply_to_game(eng: RoundEngine, last_draw: Dictionary, game: SdrGame, anim
 	var ev := current_event()
 	game.drawn_tile = -1
 	if eng.phase == Phase.FINISHED:
-		game.result = eng.result.duplicate(true)
-		game.result.winner_name = "" if game.result.draw else game.names[game.result.winner_seat]
-		if game.result.self_draw and not last_draw.is_empty() and last_draw.seat == game.result.winner_seat:
-			game.focus = {"kind": "draw", "seat": last_draw.seat, "tile": last_draw.tile, "seq": _focus_seq}
-			if last_draw.seat == Rules.ME:
+		game.result = final_result.duplicate(true)
+		if game.result.self_draw and not last_draw.is_empty() and _local(last_draw.seat) == game.result.winner_seat:
+			game.focus = {"kind": "draw", "seat": game.result.winner_seat, "tile": last_draw.tile, "seq": _focus_seq}
+			if game.result.winner_seat == Rules.ME:
 				game.drawn_tile = last_draw.tile
 		else:
 			game.focus = null

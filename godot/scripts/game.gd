@@ -31,6 +31,7 @@ const ME := Rules.ME
 
 var sleep_scale := 1.0
 var policy := preload("res://scripts/mobile_policy.gd").new()
+var seat_levels := []
 var ai_level := Strategy.Level.V2
 var rules: Rules:
 	get: return engine.rules
@@ -186,7 +187,7 @@ func unseen_counts(seat: int = ME) -> Array[int]:
 
 
 func _ai_action(seat: int) -> Dictionary:
-	return strategy_action(seat, ai_level)
+	return strategy_action(seat, seat_levels[seat] if seat != ME and not seat_levels.is_empty() else ai_level)
 
 
 func strategy_action(seat: int, level: Strategy.Level) -> Dictionary:
@@ -201,6 +202,10 @@ func strategy_action(seat: int, level: Strategy.Level) -> Dictionary:
 	if allowed.size() == 1:
 		return actions[allowed[0]]
 	if engine.has_native_state():
+		if level >= Strategy.Level.V4 and engine.backend.has_method("guest_move"):
+			var move: int = engine.backend.guest_move(seat, level)
+			if move in allowed:
+				return actions[move]
 		if level == Strategy.Level.V3 and policy.available():
 			var idx: int = engine.backend.predict(seat, allowed)
 			if idx in allowed:

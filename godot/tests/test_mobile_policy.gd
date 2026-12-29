@@ -14,6 +14,7 @@ func _check(ok: bool, label: String) -> void:
 func _initialize() -> void:
 	seed(20261227)
 	var game := SdrGame.new()
+	_check(game.engine.guest_error().is_empty(), "family roster available")
 	var policy = game.policy
 	_check(policy.available(), "SDR1 native policy loaded")
 	if not policy.available():
@@ -31,6 +32,7 @@ func _initialize() -> void:
 	DirAccess.remove_absolute(ProjectSettings.globalize_path(path))
 	var legacy := SdrGame.new(preload("res://rulesets/legacy.tres"))
 	_check(not legacy.policy.available(), "different rules rejected")
+	_check(legacy.engine.guest_error().contains("规则"), "incompatible rules diagnosed")
 	legacy.free()
 	var ok := true
 	var decisions := 0
@@ -61,5 +63,32 @@ func _initialize() -> void:
 				break
 		ok = ok and game.engine.result != null and game.engine.has_native_state() and policy.available()
 	_check(ok and different > 0, "20 games, %d decisions, %d different from V2" % [decisions, different])
+	var differences := [0, 0, 0]
+	game.seat_levels = [0, 4, 5]
+	for i in 12:
+		game.engine.start()
+		for j in 500:
+			if game.engine.result != null:
+				break
+			var moves := []
+			for seat in game.engine.actors():
+				var options := game.engine.legal_actions(seat)
+				var choices := []
+				for id in [3, 4, 5]:
+					var idx: int = game.engine.backend.guest_move(seat, id)
+					if idx < 0 or idx >= options.size():
+						_check(false, "invalid guest move")
+						game.free()
+						quit(1)
+						return
+					choices.append(options[idx])
+				if seat != 0 and game._ai_action(seat) != choices[seat]:
+					failures += 1
+				for k in 3:
+					differences[k] += int(choices[k] != choices[(k+1)%3])
+				moves.append(choices[seat])
+			game.engine.step(moves)
+		_check(game.engine.result != null and game.engine.has_native_state(), "trained table %d" % i)
+	_check(differences.min() > 0, "distinct V4 / V6 Race / V6 Balance decisions %s" % str(differences))
 	game.free()
 	quit(int(failures > 0))

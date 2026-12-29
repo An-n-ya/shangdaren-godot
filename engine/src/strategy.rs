@@ -9,6 +9,7 @@ struct Entry {
     hu: u16,
     cost: u8,
     mask: u32,
+    claims: u32,
 }
 type Table = Vec<Entry>;
 struct Scratch {
@@ -28,7 +29,8 @@ impl Scratch {
         } else if x.cost < out[i].cost {
             out[i] = x
         } else if x.cost == out[i].cost {
-            out[i].mask |= x.mask
+            out[i].mask |= x.mask;
+            out[i].claims |= x.claims
         }
     }
     fn clear(&mut self, out: &Table) {
@@ -61,6 +63,9 @@ impl Scratch {
                 }
                 if n > 0 {
                     x.mask |= 1 << t;
+                    if p.claim_mask & (1 << i) != 0 {
+                        x.claims |= 1 << t;
+                    }
                     x.cost += n;
                 }
             }
@@ -81,6 +86,7 @@ impl Scratch {
                             hu: x.hu + y.hu,
                             cost: x.cost + y.cost,
                             mask: x.mask | y.mask,
+                            claims: x.claims | y.claims,
                         },
                     )
                 }
@@ -89,11 +95,18 @@ impl Scratch {
         self.clear(out);
     }
 }
-#[derive(PartialOrd, Ord, PartialEq, Eq, Default, Copy, Clone)]
-struct Score {
-    quality: u8,
-    weighted: u32,
-    outs: u8,
+#[derive(Default, Copy, Clone)]
+pub(crate) struct Score {
+    pub(crate) quality: u8,
+    pub(crate) weighted: u32,
+    pub(crate) outs: u8,
+    pub(crate) claims: u8,
+    pub(crate) mask: u32,
+}
+impl Score {
+    fn v2_key(self) -> (u8, u32, u8) {
+        (self.quality, self.weighted, self.outs)
+    }
 }
 struct Goal<'a> {
     groups: u8,
@@ -112,6 +125,7 @@ impl Goal<'_> {
         v2: bool,
     ) -> Score {
         let mut cost = u8::MAX;
+        let mut claims = 0;
         let mut scores = [0u16; 24];
         for x in local {
             if x.g > self.groups {
@@ -128,7 +142,9 @@ impl Goal<'_> {
                 if n < cost {
                     cost = n;
                     scores.fill(0);
+                    claims = 0;
                 }
+                claims |= x.claims | y.claims;
                 let mut mask = x.mask | y.mask;
                 while mask != 0 {
                     let t = mask.trailing_zeros() as usize;
@@ -143,7 +159,11 @@ impl Goal<'_> {
         };
         for (i, h) in scores.into_iter().enumerate() {
             if h > 0 {
+                s.mask |= 1 << i;
                 s.outs += self.unseen[i];
+                if claims & (1 << i) != 0 {
+                    s.claims += self.unseen[i];
+                }
                 // Total unseen count is constant over all candidate actions.
                 if v2 {
                     s.weighted += u32::from(h - 1) * u32::from(self.unseen[i]);
@@ -153,6 +173,25 @@ impl Goal<'_> {
         s
     }
 }
+/// Lightweight action ranker for the family rules. Only public information and
+/// the acting hand are available. Units are equivalent live tiles.
+pub type RankWeights = [f32; 10];
+
+pub(crate) fn rank(s: Score, v: &View, discard: Option<usize>, w: &RankWeights) -> f32 {
+    let mut value = s.claims as f32 * w[0] + s.outs as f32 + s.weighted as f32 / 32. * w[1];
+    if let Some(t) = discard {
+        let copies = v.hand.counts[t];
+        let unseen = v.unseen[t] as f32;
+        let late = 1. - v.unseen.iter().sum::<u8>() as f32 / 76.;
+        let special = t == 0 || v.jing_tile == Some(t);
+        value += unseen * (w[2] + late * w[3])
+            + (copies == 2) as u8 as f32 * (w[4] + unseen * w[5])
+            + (copies >= 3) as u8 as f32 * w[6]
+            + special as u8 as f32 * w[7];
+    }
+    value
+}
+
 pub struct Strategy<'a> {
     rules: &'a Rules,
     scratch: Scratch,
@@ -188,7 +227,15 @@ impl<'a> Strategy<'a> {
         s.suffix[8].push(Entry::default());
         s
     }
-    fn search(&mut self, h: &Hand, v: &View, discard: bool, v2: bool) -> (Score, usize) {
+    pub(crate) fn search(
+        &mut self,
+        h: &Hand,
+        v: &View,
+        discard: bool,
+        v2: bool,
+        weights: Option<&RankWeights>,
+        mut discards: Option<&mut [Score; 24]>,
+    ) -> (Score, usize, f32) {
         let mut c = h.counts;
         let g = 6 - h.melds.len() as u8;
         let p = self.rules.pairs;
@@ -219,7 +266,7 @@ impl<'a> Strategy<'a> {
             let (a, b) = self.suffix.split_at_mut(r + 1);
             self.scratch.merge(&b[0], &self.rounds[r], g, p, &mut a[r]);
         }
-        let mut best = None;
+        let mut best: Option<(Score, usize, f32)> = None;
         for r in 0..8 {
             if discard && c[3 * r..3 * r + 3] == [0; 3] {
                 continue;
@@ -236,7 +283,8 @@ impl<'a> Strategy<'a> {
                 range.1 = i + 1;
             }
             if !discard {
-                return (goal.evaluate(&self.rounds[0], &self.other, &ranges, v2), 0);
+                let score = goal.evaluate(&self.rounds[0], &self.other, &ranges, v2);
+                return (score, 0, weights.map_or(0., |w| rank(score, v, None, w)));
             }
             for t in 3 * r..3 * r + 3 {
                 if c[t] == 0 {
@@ -252,20 +300,36 @@ impl<'a> Strategy<'a> {
                 );
                 c[t] += 1;
                 let score = goal.evaluate(&self.changed, &self.other, &ranges, v2);
-                if best.is_none_or(|(old, _)| score > old) {
-                    best = Some((score, t))
+                if let Some(dst) = discards.as_mut() {
+                    dst[t] = score;
+                }
+                let value = weights.map_or(0., |w| rank(score, v, Some(t), w));
+                if best.is_none_or(|(old, _, prev)| {
+                    if weights.is_some() {
+                        (score.quality, value) > (old.quality, prev)
+                    } else {
+                        score.v2_key() > old.v2_key()
+                    }
+                }) {
+                    best = Some((score, t, value))
                 }
             }
         }
         best.unwrap()
     }
     pub fn decide(&mut self, v: &View, v2: bool) -> usize {
+        self.choose(v, v2, None)
+    }
+    pub fn ranked(&mut self, v: &View, weights: &RankWeights) -> usize {
+        self.choose(v, true, Some(weights))
+    }
+    fn choose(&mut self, v: &View, v2: bool, weights: Option<&RankWeights>) -> usize {
         use Kind::*;
         if v.actions.len() == 1 || matches!(v.actions[0].kind, Hu | SelfDraw) {
             return 0;
         }
         let discard = v.actions.iter().any(|a| a.kind == Discard);
-        let (mut best, t) = self.search(v.hand, v, discard, v2);
+        let (mut best, t, mut value) = self.search(v.hand, v, discard, v2, weights, None);
         let mut choice = v
             .actions
             .iter()
@@ -283,12 +347,63 @@ impl<'a> Strategy<'a> {
             }
             let mut h = v.hand.clone();
             h.meld(a);
-            let (score, _) = self.search(&h, v, matches!(a.kind, Chi | Peng), v2);
-            if score > best {
+            let (score, _, mut candidate) =
+                self.search(&h, v, matches!(a.kind, Chi | Peng), v2, weights, None);
+            if let Some(w) = weights {
+                candidate += if matches!(a.kind, Chi | Peng) {
+                    w[8]
+                } else {
+                    w[9]
+                };
+            }
+            if if weights.is_some() {
+                (score.quality, candidate) > (best.quality, value)
+            } else {
+                score.v2_key() > best.v2_key()
+            } {
+                value = candidate;
                 best = score;
                 choice = i;
             }
         }
         choice
+    }
+}
+
+/// Per-action V4 features, in view order. A claim accounts for the subsequent
+/// mandatory discard. Immediate wins are handled before entering this method.
+impl Strategy<'_> {
+    pub fn candidates(&mut self, v: &View, w: &RankWeights) -> Vec<[f32; 5]> {
+        use Kind::*;
+        let discard = v.actions.iter().any(|a| a.kind == Discard);
+        let mut scores = [Score::default(); 24];
+        let (base, _, _) = self.search(v.hand, v, discard, true, Some(w), Some(&mut scores));
+        v.actions
+            .iter()
+            .map(|&a| {
+                let (s, value) = match a.kind {
+                    Discard => {
+                        let s = scores[a.tile];
+                        (s, rank(s, v, Some(a.tile), w))
+                    }
+                    Pass => (base, rank(base, v, None, w)),
+                    Peng | Chi | Open | Concealed | Added => {
+                        let mut h = v.hand.clone();
+                        h.meld(a);
+                        let must_discard = matches!(a.kind, Peng | Chi);
+                        let (s, _, val) = self.search(&h, v, must_discard, true, Some(w), None);
+                        (s, val + w[if must_discard { 8 } else { 9 }])
+                    }
+                    _ => unreachable!("wins are forced"),
+                };
+                [
+                    (255 - s.quality) as f32,
+                    value,
+                    s.outs as f32,
+                    s.claims as f32,
+                    s.weighted as f32 / 32.,
+                ]
+            })
+            .collect()
     }
 }

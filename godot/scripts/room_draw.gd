@@ -56,7 +56,7 @@ static func _cup(c: TableDraw, center: Vector2, clock: float, ink: Color) -> voi
 
 
 static func seat(c: TableDraw, portraits: Portraits, slot: int, member: Room.Member,
-		target: Rect2, opacity: float, travel: float, arrival: float, searching: bool, clock: float) -> void:
+		target: Rect2, opacity: float, travel: float, arrival: float, searching: bool, clock: float, host := 0) -> void:
 	var home: Vector2 = CENTERS[slot] + Vector2.DOWN * 24 * (1.0 - opacity)
 	var center := home.lerp(target.get_center(), travel)
 	var radius := lerpf(79 if slot == Rules.ME else 69, target.size.x / 2, travel)
@@ -83,8 +83,8 @@ static func seat(c: TableDraw, portraits: Portraits, slot: int, member: Room.Mem
 		c.txt_c(empty, home.x, y + 8, 22, c.C_CREAM * trim * Color(1, 1, 1, 1 - arrival))
 	if member != null:
 		var tint := trim * Color(1, 1, 1, arrival)
-		var tag := "房主" if slot == Rules.ME else ("人机" if member.bot else "玩家")
-		var color := Color("a43521") if slot == Rules.ME else Color("21605a")
+		var tag := "房主" if slot == host else ("人机" if member.bot else "玩家")
+		var color := Color("a43521") if slot == host else Color("21605a")
 		c.rrect(Rect2(home.x - 69, y - 15, 53, 30), color * tint, 6, c.TRIM * tint, 1)
 		c.txt_c(tag, home.x - 42, y + 6, 16, c.C_CREAM * tint)
 		c.txt_c(member.name, home.x + 30, y + 9, 26, c.C_CREAM * tint, c.BRUSH)

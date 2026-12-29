@@ -19,7 +19,8 @@ var _last_check_ms := 0
 func version_label() -> String:
 	if confirming:
 		return "正在确认版本…"
-	return "当前版本  %d" % current if current > 0 else "当前版本  1.3（内置）"
+	var base := str(ProjectSettings.get_setting("application/config/version", "旧版"))
+	return "底包 %s  ·  更新 %d" % [base, current] if current > 0 else "当前版本  %s（内置）" % base
 
 
 func _ready_boot() -> bool:

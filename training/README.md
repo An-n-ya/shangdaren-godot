@@ -1,6 +1,6 @@
 # SDRNet V1 训练和规则试验
 
-游戏默认仍用 V2。以下命令在仓库根目录执行。Mac 工作区已有 training/.venv，远程实验目录用 env。全新环境可用 Python 3.12、Rust 1.92+，安装 NumPy、PyTorch 后运行构建脚本。本次 Linux 使用 torch 2.16.0+cu132、numpy 2.5.5。独立采集不需要 Godot 或 GPU。
+1.6 的新牌友采用训练分支 4306842 的 V4 与 V6。权重来源见 models/v4/report.json 与 models/v6/v6_report.json，移动端与服务端共用 engine/src/bots.rs。以下命令在仓库根目录执行。Mac 工作区已有 training/.venv，远程实验目录用 env。全新环境可用 Python 3.12、Rust 1.92+，安装 NumPy、PyTorch 后运行构建脚本。本次 Linux 使用 torch 2.16.0+cu132、numpy 2.5.5。独立采集不需要 Godot 或 GPU。
 
 ```sh
 source training/.venv/bin/activate
@@ -70,9 +70,9 @@ python training/validate.py training/checkpoints/v2/bc.pt --device cpu --deals 5
 
 ## Android 合并版
 
-包名 com.shangdaren.game，ARM64，首次使用默认 V3 智能和双版对比。APK 使用本机调试证书签名，适合直接安装测试。正式商店发布需另行配置签名。可覆盖安装普通版，原独立 V3 包的数据不会自动迁入。见[热更新说明](../release/README.md)。
+包名 com.shangdaren.game，ARM64，首次使用默认凌锋、松隐和两人对比。APK 使用本机调试证书签名，适合直接安装测试。正式商店发布需另行配置签名。可覆盖安装普通版，原独立 V3 包的数据不会自动迁入。见[热更新说明](../release/README.md)。
 
-在设置中切换对手和提示。金色牌框指向 V3 推荐弃牌，顶部同时显示 V3 与 V2 的动作。导入按钮通过系统文件选择器读取 .sdr 文件，用内置可撤销替换。文件仅包含固定形状的权重、版本、规则签名和校验和，不包含 Python 或可执行脚本。校验和用于发现损坏，不能证明来源，请只导入自己导出的模型。模型与玩法签名必须完全一致。规则不匹配或推理失败时走 V2。替换同规则同结构的权重无需重打 APK。
+在设置中切换对手和提示。金色牌框指向未央推荐的弃牌，顶部同时显示未央与砚书的建议。导入按钮通过系统文件选择器读取 .sdr 文件，用内置可撤销替换。文件仅包含固定形状的权重、版本、规则签名和校验和，不包含 Python 或可执行脚本。校验和用于发现损坏，不能证明来源，请只导入自己导出的模型。模型与玩法签名必须完全一致。规则不匹配或推理失败时走 V2。替换同规则同结构的权重无需重打 APK。
 
 从仓库根目录构建，桌面先运行 engine/install.sh。Android 需要 Godot 4.8 的导出模板、Android SDK、JDK、NDK 和 Rust 的 aarch64-linux-android 目标。构建脚本启用 16 KiB 页对齐。可指定 DEBUG_KEYSTORE、JAVA_HOME、ANDROID_HOME、BUILD_TOOLS。
 
@@ -83,7 +83,7 @@ python training/check_mobile.py
 godot --headless --path godot --script res://tests/test_mobile_policy.gd
 rustup target add aarch64-linux-android
 ANDROID_NDK_HOME="$ANDROID_HOME/ndk/29.0.14206865" engine/android.sh
-# 已交叉编译时也可用 engine/android.sh build/libsdr_bridge.so
+# 已交叉编译时也可用 engine/android.sh engine/bridge/target/aarch64-linux-android/release/libsdr_bridge.so
 ```
 
 测试输出 build/shangdaren-update.apk。移动推理只取策略输出，按当前合法动作筛选。价值和 Q 头尚未接入玩家提示。

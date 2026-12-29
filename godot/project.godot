@@ -2,6 +2,7 @@
 config_version=5
 
 [application]
+config/version="1.7"
 
 config/name="上大人"
 config/icon="res://assets/branding/icon.png"

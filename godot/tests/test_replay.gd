@@ -65,6 +65,38 @@ func _check_state(game: SdrGame, expected: Dictionary) -> void:
 	assert(game.engine.phase == expected.phase)
 
 
+func _check_online(game: SdrGame, states: Array, dealer: int) -> void:
+	var decisions := []
+	for entry in game.engine.action_log:
+		var codes := []
+		for action in entry.actions:
+			var kind := SdrGame.NativeRound.TYPES.find(action.type)
+			if action.type == "gang":
+				kind = {"open": 3, "concealed": 6, "added": 7}[action.mode]
+			codes.append(kind * 24 + action.get("tile", 0))
+		decisions.append(codes)
+	var payload := {"deck": game.engine.initial_deck, "decisions": decisions}
+	var replay: Replay = Replay.from_online(JSON.parse_string(JSON.stringify(payload)), game, dealer)
+	assert(replay != null and replay.total_steps() == states.size() - 1)
+	var rg := replay.create_game()
+	for i in states.size():
+		var ev := replay.seek(i, rg)
+		var state: Dictionary = states[i]
+		assert(rg.current_seat == (state.current_seat + dealer) % Rules.SEATS)
+		for seat in Rules.SEATS:
+			var local := (seat + dealer) % Rules.SEATS
+			assert(rg.hands[local] == state.hands[seat] and rg.melds[local] == state.melds[seat])
+		if ev.kind == "draw":
+			assert(ev.seat == rg.current_seat and ev.text.begins_with(rg.names[ev.seat]))
+		elif ev.kind == "discard":
+			assert(ev.seat == rg.engine.river_seats.back() and ev.tile == rg.river.back())
+	if not game.result.draw:
+		assert(rg.result.winner_seat == (game.result.winner_seat + dealer) % Rules.SEATS)
+		assert(rg.result.winner_name == rg.names[rg.result.winner_seat])
+		assert(rg.result.fan == (rg.result.hu if rg.result.winner_seat == Rules.ME else -rg.result.hu))
+	rg.free()
+
+
 func _initialize() -> void:
 	seed(20261230)
 	var sample_replay_bytes := PackedByteArray()
@@ -77,6 +109,8 @@ func _initialize() -> void:
 		var sim := _simulate_round(CONFIGS[i % CONFIGS.size()], 1 + i % 6)
 		var game: SdrGame = sim.game
 		var states: Array = sim.states
+		if game.rules.config == Rules.DEFAULT:
+			_check_online(game, states, (i / CONFIGS.size()) % Rules.SEATS)
 		var v2 := Snapshot.encode(game)
 		assert(Snapshot.is_replay(v2))
 		var v1 := Snapshot.encode_snapshot(game)
@@ -224,6 +258,49 @@ func _check_ui(v2: PackedByteArray, v1: PackedByteArray, res: Dictionary, names:
 	assert(view._replay == null and view._live_game != null and not view.hide_result and view._sealed)
 	view._close_replay()
 	await process_frame
+
+	# 从本局结算直接播放，退出后仍可操作原局，积分只记一次。
+	page.hide()
+	view.screen = "table"
+	view._reduced_motion = false
+	var live: SdrGame = view.game
+	var sim: SdrGame = _simulate_round(Rules.DEFAULT, 1).game
+	live.engine = sim.engine
+	sim.free()
+	live._present({"kind": "finished"})
+	view._skip_score()
+	await process_frame
+	await process_frame
+	var points := profile.points
+	view._handle_tap(view.REPLAY_RECT.get_center())
+	assert(view._live_game == live and view._replay.playing and view.hide_result)
+	view._replay_toggle_play()
+	var seen := {}
+	for i in range(1, view._replay.total_steps()):
+		var ev: Dictionary = view._replay.events[i]
+		var kind: String = ev.kind
+		if kind in ["chi", "peng", "gang"]:
+			kind = "claim"
+		elif kind == "draw" and ev.seat != Rules.ME:
+			kind = "opponent_draw"
+		if kind in seen or kind == "pass":
+			continue
+		view._replay_seek(i - 1)
+		await process_frame
+		await process_frame
+		view._replay_step_next()
+		await process_frame
+		await process_frame
+		assert(view._fx.kind == ("draw" if kind == "opponent_draw" else kind))
+		var used: int = view._desk._used
+		view._draw_action_fx()
+		assert(view._desk._used > used)
+		seen[kind] = true
+	assert(seen.has_all(["discard", "draw", "opponent_draw", "claim"]))
+	view._handle_tap(view.REPLAY_BACK.get_center())
+	await process_frame
+	assert(view.game == live and view._sealed and not view.hide_result and not page.visible)
+	assert(profile.points == points and view._fx == null)
 
 	view._music.stop()
 	view.queue_free()

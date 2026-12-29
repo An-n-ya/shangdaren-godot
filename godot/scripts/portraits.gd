@@ -1,9 +1,12 @@
 extends RefCounted
-## 图集从上到下是阿杰、未央、洋洋。从左到右是闲坐、思考、庆祝。
+## 每张图集从左到右是闲坐、思考、庆祝。玩家与牌友使用独立图集。
 enum Mood { IDLE, THINK, WIN }
 const ATLAS := preload("res://assets/players/tea_guests.png")
 const ATLASES := [ATLAS, preload("res://assets/players/jade.png"), preload("res://assets/players/peony.png")]
+const GUEST_ATLASES := [preload("res://assets/guests/tea_house.png"), preload("res://assets/guests/river_bank.png")]
+const PLAYER_COUNT := preload("res://scripts/player_profile.gd").PRESETS
 var selected := 0
+var faces := [0, 1, 2]
 var photo: Texture2D
 var _photo_uv := PackedVector2Array()
 const ROWS := [2, 1, 0]
@@ -35,7 +38,7 @@ static func mood_for(seat: int, active: bool, result: Variant) -> Mood:
 	return Mood.THINK if active else Mood.IDLE
 
 
-func draw(canvas: CanvasItem, seat: int, center: Vector2, radius: float, mood: Mood, pulse := 0.0, opacity := 1.0) -> void:
+func draw(canvas: CanvasItem, seat: int, center: Vector2, radius: float, mood: Mood, pulse := 0.0, opacity := 1.0, face := -1) -> void:
 	var tint := Color(1, 1, 1, opacity)
 	var gold := Color("ddb378") if mood == Mood.IDLE else Color("ffde91")
 	if pulse > 0.0:
@@ -44,9 +47,13 @@ func draw(canvas: CanvasItem, seat: int, center: Vector2, radius: float, mood: M
 	canvas.draw_circle(center, radius + 3, gold * tint, true, -1, true)
 	canvas.draw_circle(center, radius + 1.5, Color("312218") * tint, true, -1, true)
 	var transform := Transform2D(0.0, Vector2.ONE * radius, 0.0, center)
-	var index := selected if seat == Rules.ME else seat
+	var index: int = face if face >= 0 else (selected if seat == Rules.ME else faces[seat])
 	if index < 0 and photo != null:
 		canvas.draw_colored_polygon(transform * _circle, tint, _photo_uv, photo)
+	elif index >= PLAYER_COUNT:
+		var guest := index - PLAYER_COUNT
+		# 玩家图集从下往上编号，牌友图集按角色顺序从上往下。
+		canvas.draw_colored_polygon(transform * _circle, tint, _uv[2 - guest % 3][mood], GUEST_ATLASES[floori(guest / 3.0)])
 	else:
 		index = maxi(index, 0)
 		canvas.draw_colored_polygon(transform * _circle, tint, _uv[index % 3][mood], ATLASES[floori(index / 3.0)])

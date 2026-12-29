@@ -1,6 +1,7 @@
 extends "res://scripts/round_engine.gd"
 ## 桌面可选后端。Rust 裁决动作，GDScript 同步牌桌展示数据、事件和胡牌拆解。
 const EXT := "res://.sdr/sdr.gdextension"
+const ANDROID_EXT := "res://native/android.gdextension"
 const TYPES := ["pass", "chi", "peng", "gang", "hu", "self", "gang", "gang", "discard"]
 var backend: RefCounted
 var _stamp := 0
@@ -25,9 +26,23 @@ static func _mask(indices: Array[int]) -> int:
 
 
 static func load_native() -> bool:
-	if not ClassDB.class_exists("SdrNative") and FileAccess.file_exists(EXT):
-		GDExtensionManager.load_extension(EXT)
+	if ClassDB.class_exists("SdrNative"):
+		return true
+	var path := ANDROID_EXT if OS.has_feature("android") else EXT
+	if FileAccess.file_exists(path) and not GDExtensionManager.is_extension_loaded(path):
+		GDExtensionManager.load_extension(path)
 	return ClassDB.class_exists("SdrNative")
+
+
+func guest_error() -> String:
+	if not load_native():
+		return "本机 AI 引擎未加载，请覆盖安装上大人 1.7 正式包"
+	var native = ClassDB.instantiate("SdrNative")
+	if not native.has_method("supports_guests") or not native.has_method("guest_move"):
+		return "本机 AI 引擎版本过旧，请覆盖安装上大人 1.7 正式包"
+	if not native.supports_guests(rule_signature()):
+		return "当前规则不匹配，凌锋、红绡和松隐仅支持恩施家庭玩法"
+	return ""
 
 
 func rule_signature() -> PackedInt32Array:
@@ -60,10 +75,16 @@ func start(deck: Array = []) -> bool:
 
 
 func _action(seat: int, code: int) -> Dictionary:
+	return decode_action(seat, code, phase, melds)
+
+
+static func decode_action(seat: int, code: int, current_phase: int, groups: Array) -> Dictionary:
+	if code < 0 or code >= TYPES.size() * 24:
+		return {}
 	var k := code / 24
 	var t := code % 24
 	var a := {"type": TYPES[k], "seat": seat}
-	if k == 5 or (k == 0 and phase == Phase.TURN):
+	if k == 5 or (k == 0 and current_phase == Phase.TURN):
 		return a
 	a.tile = t
 	match k:
@@ -76,8 +97,8 @@ func _action(seat: int, code: int) -> Dictionary:
 		6: a.mode = "concealed"
 		7:
 			a.mode = "added"
-			for i in melds[seat].size():
-				if melds[seat][i].type == "peng" and melds[seat][i].tiles[0] == t:
+			for i in groups[seat].size():
+				if groups[seat][i].type == "peng" and groups[seat][i].tiles[0] == t:
 					a.index = i
 	return a
 

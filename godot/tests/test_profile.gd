@@ -5,6 +5,14 @@ const Room := preload("res://scripts/room.gd")
 
 
 func _initialize() -> void:
+	var roster := preload("res://scripts/guests.gd")
+	var portraits := preload("res://scripts/portraits.gd")
+	assert(portraits.PLAYER_COUNT == Profile.PRESETS)
+	assert(roster.NAMES.size() == portraits.GUEST_ATLASES.size() * 3)
+	for id in roster.NAMES.size():
+		assert(roster.face(id) == Profile.PRESETS + id)
+	for atlas in portraits.GUEST_ATLASES:
+		assert(atlas not in portraits.ATLASES)
 	var path := "user://test-profile-%d.dat" % OS.get_process_id()
 	var profile := Profile.new(path)
 	assert(profile.points == 0 and profile.history.count == 0)

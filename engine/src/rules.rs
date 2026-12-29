@@ -5,11 +5,11 @@ pub(crate) struct Pattern {
     pub groups: u8,
     pub pairs: u8,
     pub hu: u16,
-    claim_mask: u8,
+    pub(crate) claim_mask: u8,
 }
 pub struct Rules {
     pub(crate) pairs: u8,
-    mixed_pairs: bool,
+    pub(crate) mixed_pairs: bool,
     pub(crate) min: [u16; 3],
     pub(crate) gang: bool,
     pub(crate) flip_jing: bool,

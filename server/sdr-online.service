@@ -1,0 +1,15 @@
+[Unit]
+Description=Shangdaren private tables
+After=network.target
+[Service]
+ExecStart=/opt/sdr-online/sdr-online
+DynamicUser=yes
+Restart=on-failure
+RestartSec=2
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+MemoryMax=256M
+[Install]
+WantedBy=multi-user.target

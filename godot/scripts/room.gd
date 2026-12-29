@@ -16,6 +16,7 @@ class Member:
 
 
 var seats: Array[Member] = []
+var bot_names := NAMES.duplicate()
 var matching := false
 var _before: Array[Member] = []
 var _ticket := 0
@@ -83,5 +84,5 @@ class LocalMatcher:
 			if _delay > 0.0:
 				break
 			if room.seats[seat] == null:
-				room.accept_match(_ticket, seat, Member.new(IDS[seat], NAMES[seat], true))
+				room.accept_match(_ticket, seat, Member.new(IDS[seat], room.bot_names[seat], true))
 				_delay += 0.62

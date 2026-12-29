@@ -1,6 +1,6 @@
 extends RefCounted
 ## 只接收本座手牌、明组、未见张数和起胡线。弃牌从暗手转入牌河，未见数不变。
-enum Level { V1, V2, V3 }
+enum Level { V1, V2, V3, V4, V6_RACE, V6_BALANCE }
 const UNREACHABLE := 2147483647
 var rules: Rules
 

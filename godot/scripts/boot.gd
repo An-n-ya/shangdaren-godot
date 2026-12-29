@@ -5,6 +5,8 @@ const BASE := "https://paradise-lost-1301848969.cos.ap-nanjing.myqcloud.com/shan
 const LIMIT := {"pck": 160 * 1024 * 1024, "sdr": 219026}
 
 var directory: DirAccess
+# 1.7 includes all changes through the last 1.6 release. Do not mount older scripts on upgrade.
+const BUNDLED_REVISION := 1798548887
 var highest := 0
 var _checking := false
 
@@ -80,9 +82,14 @@ func _valid(path: String, item: Dictionary) -> bool:
 func _activate() -> bool:
 	# A trial left over from an interrupted launch is quarantined by revision.
 	highest = int(_read("trial").get("revision", 0))
+	if OS.has_feature("android"):
+		highest = maxi(highest, BUNDLED_REVISION)
 	for name in ["pending", "stable"]:
 		var data := _read(name)
 		if data.is_empty():
+			continue
+		if OS.has_feature("android") and int(data.revision) <= BUNDLED_REVISION:
+			directory.remove(name)
 			continue
 		highest = maxi(highest, int(data.revision))
 		var trial: bool = name == "pending"
