@@ -1,8 +1,27 @@
 extends SceneTree
 
 class OfflineBoot extends "res://boot.gd":
+	var remote_raw := ""
+	var download_calls := 0
+	var check_calls := 0
+
 	func _ready() -> void:
 		pass
+
+	func _download(name: String, _limit: int, _destination := "", _span := "") -> PackedByteArray:
+		download_calls += 1
+		if name == "latest.json":
+			return remote_raw.to_utf8_buffer()
+		return PackedByteArray()
+
+	func _run_check() -> void:
+		check_calls += 1
+		if remote_raw.is_empty():
+			return
+		var file := FileAccess.open(ROOT + "pending.tmp", FileAccess.WRITE)
+		if file and file.store_string(remote_raw):
+			file.close()
+			directory.rename("pending.tmp", "pending")
 
 
 func _initialize() -> void:
@@ -65,6 +84,32 @@ func _run() -> void:
 	assert(not fallback.confirming and fallback.current == 0 and activated == [1])
 	for name in dir.get_files():
 		dir.remove(name)
+	# 验证手动检查、切回前台重检及定时轮询（复用已安装 APK 的 Boot 方法）。
+	var r1 := FileAccess.get_file_as_string("res://1.json")
+	var r2 := FileAccess.get_file_as_string("res://2.json")
+	boot.highest = 1
+	boot.remote_raw = ""
+	var poll_status = load("res://update_status.gd").new()
+	poll_status._boot = boot
+	poll_status.current = 1
+	await poll_status.check_now(true)
+	assert(poll_status.feedback == "检查失败，请检查网络")
+	boot.remote_raw = r1
+	await poll_status.check_now(true)
+	assert(poll_status.feedback == "已是最新版本" and boot.check_calls == 0)
+	# 切回前台受冷却保护，冷却结束后触发检测并发现新版。
+	var before_dl := boot.download_calls
+	poll_status.resume_cooldown = 15.0
+	poll_status.on_foreground()
+	await create_timer(0.05).timeout
+	assert(boot.download_calls == before_dl)
+	boot.remote_raw = r2
+	poll_status.resume_cooldown = 0.0
+	poll_status.on_foreground()
+	await create_timer(0.1).timeout
+	assert(boot.check_calls == 1 and poll_status.pending == 2)
+	for name in dir.get_files():
+		dir.remove(name)
 	boot.free()
-	print("PASS update verification, trial recovery and corruption fallback")
+	print("PASS update verification, trial recovery, corruption fallback and polling/manual check")
 	quit()

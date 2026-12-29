@@ -6,6 +6,7 @@ const LIMIT := {"pck": 160 * 1024 * 1024, "sdr": 219026}
 
 var directory: DirAccess
 var highest := 0
+var _checking := false
 
 
 func _ready() -> void:
@@ -130,6 +131,14 @@ func _download(name: String, limit: int, destination := "", span := "") -> Packe
 
 
 func _check() -> void:
+	if _checking or not directory:
+		return
+	_checking = true
+	await _run_check()
+	_checking = false
+
+
+func _run_check() -> void:
 	var raw := (await _download("latest.json", 16384)).get_string_from_utf8()
 	if raw.is_empty():
 		return

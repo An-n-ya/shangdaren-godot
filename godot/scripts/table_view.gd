@@ -130,6 +130,7 @@ const REPLAY_BACK := Rect2(20, 12, 118, 38)
 const REPLAY_VIEW := Rect2(1078, 12, 182, 38)
 const REPLAY_HAND_LIFT := 24.0
 const GRIP_BUTTON := Rect2(512, 399, 450, 58)
+const UPDATE_CHECK_RECT := Rect2(848, 132, 114, 38)
 const GRIP_CANCEL := Rect2(300, 53, 90, 44)
 const GRIP_RESET := Rect2(748, 53, 114, 44)
 const GRIP_DONE := Rect2(876, 53, 100, 44)
@@ -534,6 +535,11 @@ func _deal_progress() -> float:
 	if _reduced_motion or not game.dealing or _incoming.is_empty():
 		return 1.0
 	return clampf((_time - _incoming.t0) / maxf(0.001, SdrGame.DEAL_FLIGHT * game.sleep_scale), 0.0, 1.0)
+
+
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_APPLICATION_RESUMED:
+		_updates.on_foreground()
 
 
 func _process(delta: float) -> void:
@@ -2050,7 +2056,12 @@ func _draw_settings() -> void:
 	draw_rect(Rect2(0, 0, 1280, 720), Color(0, 0, 0, 0.45))
 	rrect(Rect2(280, 110, 720, 500), Color("102a26"), 18, C_GOLD_DEEP, 2)
 	txt("设置", 320, 161, 26, C_CREAM)
-	txt_r(_updates.version_label(), 960, 158, 18, Color("b6cfc4"))
+	txt_r(_updates.version_label(), 832, 158, 17, Color("b6cfc4"))
+	rrect(UPDATE_CHECK_RECT, Color("1c4039"), 10, TRIM, 1)
+	txt_c("检查中…" if _updates.checking else "检查更新", UPDATE_CHECK_RECT.get_center().x, 157, 16, C_GOLD if _updates.checking else C_CREAM)
+	_add_hot(UPDATE_CHECK_RECT, func():
+		_updates.check_now(true)
+		queue_redraw())
 	draw_line(Vector2(308, 184), Vector2(972, 184), TRIM)
 	draw_line(Vector2(480, 204), Vector2(480, 492), TRIM)
 	for i in SETTINGS_TABS.size():
@@ -2083,6 +2094,8 @@ func _draw_settings() -> void:
 	if _updates.pending:
 		txt("新版 %d 已下载" % _updates.pending, 490, 554, 18, C_GOLD)
 		txt("完全退出游戏再打开即可生效", 490, 580, 17, C_CREAM)
+	elif not _updates.feedback.is_empty():
+		txt(_updates.feedback, 490, 567, 17, C_GOLD if "新版" in _updates.feedback else Color("b6cfc4"))
 	var close := Rect2(786, 534, 176, 52)
 	rrect(close, C_GOLD, 26)
 	txt_c("关闭", 874, 567, 19, C_INK_BLACK)
