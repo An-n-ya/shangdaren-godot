@@ -83,14 +83,17 @@ func preferences() -> void:
 	v._preferences_path = path
 	v._handle_tap(v.SETTINGS_RECT.get_center())
 	await frames()
-	for point in [Vector2(460, 140), Vector2(460, 190), Vector2(460, 240), Vector2(670, 240)]:
+	for point in [Vector2(540, 310), Vector2(540, 384), Vector2(380, 310),
+			Vector2(540, 332), Vector2(380, 384), Vector2(540, 332)]:
 		v._handle_tap(point)
 		await frames()
 	check(not v._sounds.enabled and not v._assist and v._reduced_motion and v._show_counts, "四项偏好可独立切换")
 	check(v._music.playing and not v._music.stream_paused, "关闭纸牌音效不打断背景音乐")
-	v._handle_tap(Vector2(800, 415))
+	v._handle_tap(Vector2(920, 236))
 	await frames()
 	check(v._music.stream_paused, "背景音乐可单独暂停")
+	v._handle_tap(Vector2(380, 236))
+	await frames()
 	check(v._use_roots, "默认以根为单位显示")
 	v._handle_tap(v.UNIT_TOGGLE_POS + Vector2(8, 0))
 	await frames()
@@ -109,7 +112,9 @@ func preferences() -> void:
 	v._music_enabled = true
 	DirAccess.remove_absolute(path)
 	v._preferences_path = ""
-	v._show_settings = false
+	v._handle_tap(Vector2(874, 560))
+	await frames()
+	check(not v._show_settings, "关闭设置")
 	v._assist = true
 	v._reduced_motion = false
 	v._show_counts = false

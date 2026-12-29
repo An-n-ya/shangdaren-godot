@@ -47,7 +47,12 @@ var _editing_grip := false
 var _saved_grip := Vector3i.ZERO
 var _grip_slider := -1
 var _preferences_path := "user://grip.cfg"
+enum SettingsTab { GAME, DISPLAY, AUDIO, AI }
+const SETTINGS_TABS := ["牌局设置", "显示与手牌", "声音与振动", "智能对局"]
+var _settings_tab := SettingsTab.GAME
 var _show_settings := false
+const RulesGuide := preload("res://scripts/rules_guide.gd")
+var _rules_page := RulesGuide.Page.WIN
 var _show_rules := false
 var _vibrate := true
 var _rules_from_settings := false
@@ -105,22 +110,22 @@ const RETURN_TIME := 0.18
 const SETTINGS_RECT := Rect2(1200, 10, 64, 40)
 const DISCARD_LINE_Y := 300.0
 const CARD_SIZE := Vector2(60.0, 60.0 * LONG_RATIO)
-const GRIP_BUTTON := Rect2(454, 280, 372, 46)
+const GRIP_BUTTON := Rect2(512, 399, 450, 58)
 const GRIP_CANCEL := Rect2(300, 53, 90, 44)
 const GRIP_RESET := Rect2(748, 53, 114, 44)
 const GRIP_DONE := Rect2(876, 53, 100, 44)
 const GRIP_TRACK := Rect2(510, 139, 348, 0)
 const GRIP_ROWS := [["手牌弧度", "平直", "弯曲"], ["列内紧凑度", "宽松", "紧凑"], ["列间覆盖度", "分开", "重叠"]]
 const SAMPLE_HAND := [[0, 1, 2], [3, 4, 5], [6, 7, 8], [9, 9, 9, 9], [12, 13, 14], [15, 16], [18, 20]]
-const AI_V1 := Rect2(550, 341, 92, 40)
-const AI_V3 := Rect2(734, 341, 92, 40)
-const UNIT_TOGGLE_POS := Vector2(452, 94)
+const AI_V1 := Rect2(628, 214, 106, 44)
+const AI_V3 := Rect2(840, 214, 106, 44)
+const UNIT_TOGGLE_POS := Vector2(528, 236)
 var _coach := 0
 var _suggestion := ""
 var _suggested_tile := -1
 var _coach_key := []
 var _choosing_model := false
-const AI_V2 := Rect2(642, 341, 92, 40)
+const AI_V2 := Rect2(734, 214, 106, 44)
 
 var _hand_cols: Array = []
 var _hand_slots: Array = []
@@ -852,7 +857,8 @@ func _draw_side_buttons() -> void:
 	_add_hot(SETTINGS_RECT, func():
 		if not _show_rules:
 			_clear_hover()
-			_show_settings = not _show_settings)
+			_settings_tab = SettingsTab.GAME
+			_show_settings = true)
 	if screen != "table" or (game.result != null and not hide_result):
 		return
 	if game.dealing:
@@ -1506,7 +1512,9 @@ func _draw_ready(t: float) -> void:
 
 
 func _open_rules() -> void:
-	_rules_from_settings = false
+	_rules_from_settings = _show_settings
+	_show_settings = false
+	_rules_page = RulesGuide.Page.WIN
 	_show_rules = true
 
 
@@ -1553,12 +1561,14 @@ func _draw_room(reveal: float, opening: float) -> void:
 		draw_rect(Rect2(0, 0, 1280, 720), Color(0.02, 0.08, 0.11, 0.58 * opening))
 
 
-func _row_toggle(label: String, x: float, y: float, on: bool, fn: Callable) -> void:
-	txt(label, x, y + 5, 16, C_CREAM)
-	var sw := Rect2(x + 119, y - 14, 48, 26)
-	rrect(sw, C_GOLD if on else Color(1, 1, 1, 0.16), 13)
-	draw_circle(Vector2(x + (154 if on else 132), y - 1), 9, BOOK_INK if on else C_CREAM)
-	_add_hot(Rect2(x - 8, y - 22, 186, 44), func():
+func _row_toggle(label: String, y: float, on: bool, fn: Callable, detail := "") -> void:
+	txt(label, 528, y + 7, 19, C_CREAM)
+	if not detail.is_empty():
+		txt_r(detail, 876, y + 6, 16, Color("b6cfc4"))
+	var sw := Rect2(898, y - 14, 48, 28)
+	rrect(sw, C_GOLD if on else Color(1, 1, 1, 0.16), 14)
+	draw_circle(sw.get_center() + Vector2(10 if on else -10, 0), 10, BOOK_INK if on else C_CREAM)
+	_add_hot(Rect2(512, y - 32, 450, 64), func():
 		fn.call()
 		_save_preferences())
 
@@ -1711,29 +1721,64 @@ func _import_model() -> void:
 		_toast_msg("设备不支持系统文件选择器")
 
 
+func _select_settings_tab(tab: int) -> void:
+	_settings_tab = tab
+	_hot.clear()
+
+
 func _draw_settings() -> void:
 	_hot.clear()
 	draw_rect(Rect2(0, 0, 1280, 720), Color(0, 0, 0, 0.45))
-	var panel_height := 688 if screen == "table" else 630
-	rrect(Rect2(420, 16, 440, panel_height), Color("102a26"), 16, C_GOLD_DEEP, 2)
-	rrect(Rect2(420, 16, 440, 48), Color("1c4039"), 16)
-	txt_c("设置", 640, 48, 21, C_CREAM)
-	_row_toggle("以根计分", UNIT_TOGGLE_POS.x, UNIT_TOGGLE_POS.y, _use_roots, func(): _use_roots = not _use_roots)
-	txt_r("1 根 = 4 胡 · %s" % _unit_name(), 826, UNIT_TOGGLE_POS.y + 5, 15, C_GOLD if _use_roots else Color("b6cfc4"))
-	_row_toggle("纸牌音效", 452, 140, _sounds.enabled, func():
-		_sounds.enabled = not _sounds.enabled
-		_sounds.play("tap"))
-	_row_toggle("振动反馈", 660, 140, _vibrate, func(): _vibrate = not _vibrate)
-	_row_toggle("牌局辅助", 452, 190, _assist, func(): _assist = not _assist)
-	_row_toggle("色弱角标", 660, 190, _colorblind, func(): _colorblind = not _colorblind)
-	_row_toggle("减少动画", 452, 240, _reduced_motion, func(): _reduced_motion = not _reduced_motion)
-	_row_toggle("展开牌表", 660, 240, _show_counts, func(): _show_counts = not _show_counts)
-	rrect(GRIP_BUTTON, Color("1c4039"), 12, TRIM, 1)
-	txt("手牌握法", 468, 309, 17, C_CREAM)
-	txt_r("调整与预览", 792, 309, 16, C_GOLD)
-	draw_polyline(PackedVector2Array([Vector2(803, 297), Vector2(809, 303), Vector2(803, 309)]), C_GOLD, 2, true)
-	_add_hot(GRIP_BUTTON, _open_grip)
-	txt("对手策略", 468, 366, 16, C_CREAM)
+	rrect(Rect2(280, 110, 720, 500), Color("102a26"), 18, C_GOLD_DEEP, 2)
+	txt("设置", 320, 161, 26, C_CREAM)
+	txt_r("上大人 · 离线对局", 960, 158, 15, Color("b6cfc4"))
+	draw_line(Vector2(308, 184), Vector2(972, 184), TRIM)
+	draw_line(Vector2(480, 204), Vector2(480, 492), TRIM)
+	for i in SETTINGS_TABS.size():
+		var tab := Rect2(304, 208 + i * 74, 152, 56)
+		_setting_choice(tab, SETTINGS_TABS[i], i == _settings_tab, _select_settings_tab.bind(i))
+	match _settings_tab:
+		SettingsTab.GAME:
+			_row_toggle("以根计分", UNIT_TOGGLE_POS.y, _use_roots, func(): _use_roots = not _use_roots,
+				"1 根 = 4 胡 · 当前按%s显示" % _unit_name())
+			_row_toggle("牌局辅助", 310, _assist, func(): _assist = not _assist)
+			_row_toggle("展开牌表", 384, _show_counts, func(): _show_counts = not _show_counts)
+			_settings_link(Rect2(512, 429, 450, 58), "规则速查", "查看玩法", _open_rules)
+		SettingsTab.DISPLAY:
+			_row_toggle("色弱角标", 236, _colorblind, func(): _colorblind = not _colorblind)
+			_row_toggle("减少动画", 332, _reduced_motion, func(): _reduced_motion = not _reduced_motion)
+			_settings_link(GRIP_BUTTON, "手牌握法", "调整与预览", _open_grip)
+		SettingsTab.AUDIO:
+			_row_toggle("背景音乐", 236, _music_enabled, func(): _music_enabled = not _music_enabled)
+			_row_toggle("纸牌音效", 332, _sounds.enabled, func():
+				_sounds.enabled = not _sounds.enabled
+				_sounds.play("tap"))
+			_row_toggle("振动反馈", 428, _vibrate, func(): _vibrate = not _vibrate)
+		SettingsTab.AI:
+			_draw_ai_settings()
+	draw_line(Vector2(308, 512), Vector2(972, 512), TRIM)
+	if screen == "table":
+		var back := Rect2(308, 534, 144, 52)
+		rrect(back, Color(1, 1, 1, 0.06), 26, TRIM, 1)
+		_setting_choice(back, "返回房间", false, _return_to_room)
+	var close := Rect2(786, 534, 176, 52)
+	rrect(close, C_GOLD, 26)
+	txt_c("关闭", 874, 567, 19, C_INK_BLACK)
+	_add_hot(close, func(): _show_settings = false)
+
+
+func _settings_link(rect: Rect2, label: String, action: String, fn: Callable) -> void:
+	rrect(rect, Color("1c4039"), 12, TRIM, 1)
+	var y := rect.get_center().y
+	txt(label, rect.position.x + 16, y + 7, 19, C_CREAM)
+	txt_r(action, rect.end.x - 38, y + 6, 16, C_GOLD)
+	var tip := Vector2(rect.end.x - 16, y)
+	draw_polyline(PackedVector2Array([tip + Vector2(-6, -6), tip, tip + Vector2(-6, 6)]), C_GOLD, 2, true)
+	_add_hot(rect, fn)
+
+
+func _draw_ai_settings() -> void:
+	txt("对手策略", 528, 243, 19, C_CREAM)
 	rrect(AI_V1.merge(AI_V3).grow(3), Color("091f1d"), 12, TRIM, 1)
 	var v1 := SdrGame.Strategy.Level.V1
 	var v2 := SdrGame.Strategy.Level.V2
@@ -1741,34 +1786,19 @@ func _draw_settings() -> void:
 	_setting_choice(AI_V1, "V1 进张", game.ai_level == v1, _set_strategy.bind(v1))
 	_setting_choice(AI_V2, "V2 收益", game.ai_level == v2, _set_strategy.bind(v2))
 	_setting_choice(AI_V3, "V3 智能", game.ai_level == v3 and game.policy.available(), _set_strategy.bind(v3))
-	_row_toggle("背景音乐", 660, 415, _music_enabled, func():
-		_music_enabled = not _music_enabled)
-	var b1 := Rect2(452, 392, 194, 46)
-	rrect(b1, Color(1, 1, 1, 0.08), 23, Color(1, 1, 1, 0.32), 1)
-	txt_c("规则速查", b1.get_center().x, 421, 16, C_CREAM)
-	_add_hot(b1, func():
-		_show_settings = false
-		_rules_from_settings = true
-		_show_rules = true)
-	txt("出牌提示", 468, 474, 16, C_CREAM)
-	rrect(Rect2(547, 446, 282, 46), Color("091f1d"), 12, TRIM, 1)
+	txt("出牌提示", 528, 325, 19, C_CREAM)
+	rrect(Rect2(625, 293, 324, 50), Color("091f1d"), 12, TRIM, 1)
 	for i in 3:
-		_setting_choice(Rect2(550 + i * 92, 449, 92, 40), ["关闭", "V3 提示", "双版对比"][i], _coach == i, _choose_coach.bind(i))
+		_setting_choice(Rect2(628 + i * 106, 296, 106, 44), ["关闭", "V3 提示", "双版对比"][i], _coach == i, _choose_coach.bind(i))
+	draw_line(Vector2(528, 368), Vector2(946, 368), TRIM)
+	txt("策略模型", 528, 407, 19, C_CREAM)
 	var source := "导入" if game.policy.custom else "内置"
 	var label := "%s · SDRNet v%d" % [source, game.policy.version] if game.policy.available() else "模型不兼容 · 使用 V2"
-	txt(label, 456, 522, 15, C_GOLD)
-	_setting_choice(Rect2(650, 496, 84, 40), "导入", false, _import_model)
-	_setting_choice(Rect2(736, 496, 90, 40), "用内置", false, _apply_model.bind(game.policy.builtin_path))
-	if screen == "table":
-		var b2 := Rect2(470, 540, 340, 46)
-		rrect(b2, Color(1, 1, 1, 0.08), 23, Color(1, 1, 1, 0.32), 1)
-		txt_c("返回房间", 640, 569, 16, C_CREAM)
-		_add_hot(b2, _return_to_room)
-	var b3 := Rect2(470, 598 if screen == "table" else 540, 340, 46)
-	rrect(b3, Color("ffd447"), 23)
-	txt_c("关闭", 640, b3.position.y + 29, 17, Color("2a1c08"))
-	_add_hot(b3, func(): _show_settings = false)
-	txt_c("上大人 · 离线对局", 640, panel_height - 4, 12, Color(1, 1, 1, 0.4))
+	txt_r(label, 946, 407, 16, C_GOLD)
+	rrect(Rect2(528, 428, 418, 52), Color("1c4039"), 12, TRIM, 1)
+	draw_line(Vector2(737, 438), Vector2(737, 470), TRIM)
+	_setting_choice(Rect2(528, 428, 209, 52), "导入模型", false, _import_model)
+	_setting_choice(Rect2(737, 428, 209, 52), "用内置模型", false, _apply_model.bind(game.policy.builtin_path))
 
 
 func _num_text(v: float) -> String:
@@ -1818,78 +1848,18 @@ func _gang_name() -> String:
 	return "抛" if game.rules.config.flip_jing else "杠"
 
 
-func _rules_text() -> String:
-	var cfg := game.rules.config
-	var n := cfg.win_tile_count()
-	var lines := PackedStringArray([
-		"牌张：%d 字「%s」各 %d 张，共 %d 张。" % [Rules.CHARS.length(), Rules.CHARS, cfg.copies_per_tile, Rules.CHARS.length() * cfg.copies_per_tile],
-		"对局：庄家持 %d 张先出牌，两位闲家各持 %d 张。轮流摸一张、打一张。" % [n, n - 1],
-	])
-	var ending := "%d 个对子" % cfg.win_pairs
-	if cfg.allow_mixed_pairs:
-		ending = "一对或同句两个不同字" if cfg.win_pairs == 1 else "%d 组两张牌（对子或同句异字）" % cfg.win_pairs
-	if cfg.flip_jing:
-		var conv := "1 根 = 4 胡" if _use_roots else "4 胡折 1 根"
-		lines.append_array([
-			"胡牌：%d 组加%s。句、克、抛各算一组。接胡可补克或%s。" % [cfg.win_groups, ending, "收尾两张" if cfg.allow_mixed_pairs else "对子"],
-			"普通句和收尾两张 0 %s。普通明克 %s，暗克 %s，接胡补克按暗克算。" % [_unit_name(), _qty_text(cfg.exposed_triplet_hu), _qty_text(cfg.concealed_triplet_hu)],
-			"每局翻一个字作精。上每张 %s，精每张 %s。翻上每张 %s。同字组只算一次。" % [_qty_text(4.0), _qty_text(cfg.concealed_jing_hu), _qty_text(4.0 + cfg.concealed_jing_hu)],
-			"庄家至少 %s，闲家至少 %s。%s，三大、三人明暗均 %s。" % [_qty_text(game.threshold(0)), _qty_text(game.threshold(1)), conv, _qty_text(4.0)],
-			"不吃，句子靠自摸。可碰任一家，碰后出一张，碰过的牌不能补抛。",
-			"三张接第四张明抛，自己凑四张暗抛。普通明抛 %s，暗抛 %s。抛后补摸。" % [_qty_text(cfg.exposed_gang_hu), _qty_text(cfg.gang_hu)],
-			"胡优先于抛，抛优先于碰。同级按座位编号。牌墙空时不能抛。",
-		])
-	else:
-		var chi := "只能吃上家" if cfg.chi_only_previous else "可吃任一家"
-		var peng := "可碰任一家" if cfg.allow_peng else "不可碰"
-		var gang := "杠：同字三张接第四张，或暗杠、碰后补杠。每杠算一组，计 %s，补摸一张。" % _qty_text(cfg.gang_hu)
-		var priority := "胡 > 杠 > 碰 > 吃" if cfg.allow_gang else "胡 > 碰 > 吃"
-		var unit_note := "1 根 = 4 胡。" if _use_roots else "胡息即结算总分。"
-		lines.append_array([
-			"胡牌：%d 组加 %s。原句为同轮三字，克为同字三张。吃碰也算组。" % [cfg.win_groups, ending],
-			"%s：暗句 %s，明句 %s，暗克 %s，明克 %s。" % ["计分" if _use_roots else "胡息", _score_text(cfg.sequence_hu), _score_text(cfg.exposed_sequence_hu), _score_text(cfg.concealed_triplet_hu), _score_text(cfg.exposed_triplet_hu)],
-			"精牌：%s 每张明 %s、暗 %s，与牌组分相加。" % ["、".join(cfg.jing_rounds.map(func(r): return Rules.ROUND_NAMES[r])), _qty_text(cfg.exposed_jing_hu), _qty_text(cfg.concealed_jing_hu)] if not cfg.jing_rounds.is_empty() else "仅标记的荤轮计句克分；对子不计分。",
-			"起胡：庄家至少 %s，闲家至少 %s。%s" % [_qty_text(game.threshold(Rules.ME)), _qty_text(game.threshold(Rules.OPP)), unit_note],
-			"吃碰：%s，%s。吃碰后出一张，当轮不可胡。" % [chi if cfg.allow_chi else "不可吃", peng],
-			gang if cfg.allow_gang else "本桌不可杠。",
-			"响应顺序：%s。点击「过」放弃本次机会。" % priority,
-		])
-	lines.append_array([
-		"出牌：按住手牌拖过虚线松手，或点选后再次点击。新摸的牌左上角有红点。",
-		"理牌：在虚线下方拖牌，合并同字或凑成原句，每列最多 4 张。等待时也可理牌。",
-		"计时：出牌 %d 秒，响应选择 %d 秒，超时自动处理。" % [SdrGame.TURN_TIME, SdrGame.CLAIM_TIME],
-	])
-	return "· " + "\n· ".join(lines)
-
-
 func _draw_rules() -> void:
 	_hot.clear()
-	draw_rect(Rect2(0, 0, 1280, 720), Color(0, 0, 0, 0.5))
-	rrect(Rect2(240, 46, 800, 628), Color("102a26"), 16, C_GOLD_DEEP, 2)
-	rrect(Rect2(240, 46, 800, 54), Color("1c4039"), 16)
-	txt_c("规则速查 · 上大人", 640, 81, 21, C_CREAM)
-	var body := _rules_text()
-	draw_multiline_string(UI, Vector2(282, 140), body, HORIZONTAL_ALIGNMENT_LEFT, 716, 15, -1, Color(0.94, 0.91, 0.84))
-	var rounds := Rules.ROUND_NAMES
-	for i in rounds.size():
-		var x := 300.0 + i * 86.0
-		var r := Rect2(x, 544, 44, 38)
-		rrect(r, Color(1, 1, 1, 0.08), 8, Color(1, 1, 1, 0.22), 1)
-		txt_c(rounds[i], x + 22, 569, 17, Color("ffd447"), BRUSH)
-		if game.rules.config.flip_jing:
-			var tile := game.rules.jing_tile
-			if tile >= 0 and Rules.round_of(tile) == i:
-				txt_c("精 · " + Rules.char_of(tile), x + 22, 598, 13, Color("ff9d7a"))
-		elif i in game.rules.config.jing_rounds:
-			txt_c("精", x + 22, 598, 11, Color("ff9d7a"))
-		elif game.rules.config.jing_rounds.is_empty() and i in game.rules.config.scoring_rounds:
-			txt_c("荤", x + 22, 598, 11, Color("ff9d7a"))
-	var b := Rect2(540, 616, 200, 44)
-	rrect(b, Color("ffd447"), 22)
-	txt_c("知道了", 640, 645, 17, Color("2a1c08"))
-	_add_hot(b, func():
-		_show_rules = false
-		_show_settings = _rules_from_settings)
+	RulesGuide.draw(self, _rules_page, _select_rules_page, _close_rules)
+
+
+func _select_rules_page(page: int) -> void:
+	_rules_page = page
+
+
+func _close_rules() -> void:
+	_show_rules = false
+	_show_settings = _rules_from_settings
 
 
 func _result_columns(seat: int) -> Array:
@@ -2613,7 +2583,8 @@ func _run_demo(demo: String, shot: String) -> void:
 				{"type": "pass", "seat": Rules.OPP2, "tile": wh2.back()}]))
 		await get_tree().create_timer(0.3).timeout
 	elif demo == "rules":
-		_show_rules = true
+		_open_rules()
+		_select_rules_page(clampi(_argument("--page=").to_int(), 0, RulesGuide.TABS.size() - 1))
 	elif demo == "settings":
 		_show_settings = true
 	if shot != "":

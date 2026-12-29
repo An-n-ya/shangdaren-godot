@@ -195,11 +195,11 @@ func _check_legacy_ui() -> void:
 	v._preferences_path = ""
 	root.add_child(v)
 	await process_frame
-	var text: String = v._rules_text()
+	var text: String = v.RulesGuide.target(v) + v.RulesGuide.opening(v.game.rules.config)
 	_check("6 组" in text and "2 个对子" in text and "22 张" in text and "闲家至少 2.75 根" in text,
 			"规则速查默认以根显示场景指定的历史玩法")
 	v._use_roots = false
-	_check("闲家至少 11 胡" in v._rules_text(), "切换按胡后规则速查以胡显示")
+	_check("闲家至少 11 胡" in v.RulesGuide.target(v), "切换按胡后规则速查以胡显示")
 	v._use_roots = true
 	v._demo_base()
 	v.game.hands[1] = WEIYANG.slice(0, -1)
