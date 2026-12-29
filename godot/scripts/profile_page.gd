@@ -5,6 +5,7 @@ signal replay_requested(index: int)
 
 const Profile := preload("res://scripts/player_profile.gd")
 const Portraits := preload("res://scripts/portraits.gd")
+const RoundSnapshot := preload("res://scripts/round_snapshot.gd")
 const INK := Color("33261c")
 const MUTED := Color("755b40")
 const LINE := Color("996d3e89")
@@ -181,7 +182,7 @@ func _draw_history() -> void:
 		txt_c(stats[i][1], x, 226, 22 if stats[i][1].length() > 10 else 29, C_GOLD)
 	txt("每胡 1 分，胜加负减，流局 0 分。胜率按全部对局计算。", 531, 276, 17, MUTED)
 	txt("对战记录", 529, 324, 30, INK, BRUSH)
-	txt_r("点击记录回看结局", 1149, 320, 16, MUTED)
+	txt_r("点击记录回放或回看结局", 1149, 320, 16, MUTED)
 	if n == 0:
 		txt_c("完成第一局后，这里会显示战绩和积分变化", 840, 458, 20, MUTED)
 		return
@@ -202,8 +203,9 @@ func _draw_history() -> void:
 		txt(row.detail, 805, y + 30, 19, INK)
 		txt_r(("+" if row.delta > 0 else "") + String.num(row.delta, 3) + " 分", 1046, y + 30, 20, ink)
 		if row.has("snapshot"):
-			rrect(Rect2(1070, y + 6, 78, 34), Color("15483f16"), 6, LINE, 1)
-			txt_c("回看", 1109, y + 29, 17, JADE)
+			var is_full := row.snapshot is PackedByteArray and RoundSnapshot.is_replay(row.snapshot)
+			rrect(Rect2(1070, y + 6, 78, 34), Color("15483f26") if is_full else Color("15483f16"), 6, JADE if is_full else LINE, 1)
+			txt_c("回放" if is_full else "回看", 1109, y + 29, 17, JADE)
 		else:
 			txt_c("无盘面", 1109, y + 29, 16, MUTED)
 	var pages := ceili(float(n) / PAGE_SIZE)

@@ -104,9 +104,11 @@ func step(actions: Array = []) -> Dictionary:
 		if i < 0:
 			return {}
 		indices.append_array(PackedInt32Array([a.seat, i]))
+	var before := phase
 	var state: PackedInt32Array = backend.advance(indices)
 	if state.is_empty():
 		return {}
+	_record_step(before, actions)
 	var event := _present_step(state, actions)
 	_stamp = _snapshot()
 	return event

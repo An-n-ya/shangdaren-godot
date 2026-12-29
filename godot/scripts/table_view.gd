@@ -7,7 +7,11 @@ const Portraits := preload("res://scripts/portraits.gd")
 var _portraits := Portraits.new()
 const Profile := preload("res://scripts/player_profile.gd")
 const RoundSnapshot := preload("res://scripts/round_snapshot.gd")
+const RoundReplay := preload("res://scripts/round_replay.gd")
 var _live_game: SdrGame
+var _replay: RoundReplay
+var _replay_timer := 0.0
+var _replay_scrubbing := false
 var _previous_screen := ""
 var _replay_time := ""
 var _profile: Profile
@@ -119,6 +123,11 @@ const RETURN_TIME := 0.18
 const SETTINGS_RECT := Rect2(1200, 10, 64, 40)
 const DISCARD_LINE_Y := 300.0
 const CARD_SIZE := Vector2(60.0, 60.0 * LONG_RATIO)
+const REPLAY_BAR := Rect2(206, 636, 868, 74)
+const REPLAY_TRACK := Rect2(232, 650, 718, 8)
+const REPLAY_BACK := Rect2(20, 12, 118, 38)
+const REPLAY_VIEW := Rect2(1078, 12, 182, 38)
+const REPLAY_HAND_LIFT := 44.0
 const GRIP_BUTTON := Rect2(512, 399, 450, 58)
 const GRIP_CANCEL := Rect2(300, 53, 90, 44)
 const GRIP_RESET := Rect2(748, 53, 114, 44)
@@ -256,19 +265,49 @@ func _apply_profile() -> void:
 	_portraits.set_photo(_profile.photo)
 
 
+func _view_seat() -> int:
+	if _replay != null and _replay.perspective >= 0:
+		return _replay.perspective
+	return Rules.ME
+
+
+func _logical_seat(visual: int) -> int:
+	return (visual + _view_seat()) % Rules.SEATS
+
+
+func _visual_seat(logical: int) -> int:
+	return (logical - _view_seat() + Rules.SEATS) % Rules.SEATS
+
+
 func _open_replay(index: int) -> void:
 	if screen not in ["ready", "room"] or _live_game != null:
 		return
 	var row: Dictionary = _profile.history.at(index)
-	var replay := RoundSnapshot.decode(row.snapshot) if row.get("snapshot") is PackedByteArray else null
-	if replay == null or replay.result.fan != row.delta:
-		if replay != null:
-			replay.free()
+	var blob: Variant = row.get("snapshot")
+	if not blob is PackedByteArray or blob.is_empty():
 		_profile_page._message = "无法还原这局牌面"
 		return
+	var replay_ctrl: RoundReplay = null
+	var replay_game: SdrGame = null
+	if RoundSnapshot.is_replay(blob):
+		replay_ctrl = RoundReplay.from_bytes(blob)
+		if replay_ctrl == null or replay_ctrl.final_result.fan != row.delta:
+			_profile_page._message = "无法还原这局回放"
+			return
+		replay_game = replay_ctrl.create_game()
+	else:
+		replay_game = RoundSnapshot.decode(blob)
+		if replay_game == null or replay_game.result.fan != row.delta:
+			if replay_game != null:
+				replay_game.free()
+			_profile_page._message = "无法还原这局牌面"
+			return
 	_previous_screen = screen
 	_live_game = game
-	game = replay
+	_replay = replay_ctrl
+	_replay_timer = 0.0
+	_replay_scrubbing = false
+	game = replay_game
 	add_child(game)
 	game.set_process(false)
 	_replay_time = row.time
@@ -279,15 +318,21 @@ func _open_replay(index: int) -> void:
 	_fx = null
 	_focus_seq_seen = 0
 	screen = "table"
-	hide_result = false
-	_start_score()
-	_skip_score()
+	if _replay != null:
+		hide_result = true
+	else:
+		hide_result = false
+		_start_score()
+		_skip_score()
 
 
 func _close_replay() -> void:
 	game.queue_free()
 	game = _live_game
 	_live_game = null
+	_replay = null
+	_replay_timer = 0.0
+	_replay_scrubbing = false
 	screen = _previous_screen
 	_focus_seq_seen = -1
 	_review = false
@@ -296,6 +341,93 @@ func _close_replay() -> void:
 	_hand_cols.clear()
 	_hand_slots.clear()
 	_profile_page.show()
+
+
+func _replay_seek(target: int, animate := false) -> void:
+	if _replay == null:
+		return
+	var was_step := _replay.step_index
+	_replay.seek(target, game, animate)
+	_replay_timer = 0.0
+	if not animate:
+		_fx = null
+		_focus_seq_seen = game.focus.seq if game.focus != null else _replay._focus_seq
+		_hand_cols.clear()
+	if _replay.step_index == _replay.total_steps() and game.result != null:
+		if was_step != _replay.total_steps():
+			_start_score()
+			_skip_score()
+	else:
+		hide_result = true
+	queue_redraw()
+
+
+func _replay_step_next(animate := true) -> void:
+	if _replay == null or _replay.step_index >= _replay.total_steps():
+		return
+	_replay.step_next(game, animate)
+	_replay_timer = 0.0
+	if not animate:
+		_fx = null
+		_focus_seq_seen = game.focus.seq if game.focus != null else _replay._focus_seq
+		_hand_cols.clear()
+	if _replay.step_index == _replay.total_steps() and game.result != null:
+		_start_score()
+		_skip_score()
+	queue_redraw()
+
+
+func _replay_step_prev() -> void:
+	if _replay == null or _replay.step_index <= 0:
+		return
+	_replay.step_prev(game)
+	_replay_timer = 0.0
+	_fx = null
+	_focus_seq_seen = game.focus.seq if game.focus != null else _replay._focus_seq
+	_hand_cols.clear()
+	hide_result = true
+	queue_redraw()
+
+
+func _replay_toggle_play() -> void:
+	if _replay == null:
+		return
+	if _replay.step_index >= _replay.total_steps():
+		_replay_seek(0, false)
+	_replay.playing = not _replay.playing
+	_replay_timer = 0.0
+	hide_result = true
+	queue_redraw()
+
+
+func _replay_jump_end() -> void:
+	if _replay == null:
+		return
+	_replay.playing = false
+	_replay_seek(_replay.total_steps(), false)
+	_start_score()
+	_skip_score()
+	hide_result = false
+	queue_redraw()
+
+
+func _replay_cycle_perspective() -> void:
+	if _replay == null:
+		return
+	_replay.cycle_perspective()
+	_fx = null
+	_hand_cols.clear()
+	_hand_slots.clear()
+	queue_redraw()
+
+
+func _replay_scrub_to(x: float) -> void:
+	if _replay == null or _replay.total_steps() <= 0:
+		return
+	var ratio := clampf((x - REPLAY_TRACK.position.x) / REPLAY_TRACK.size.x, 0.0, 1.0)
+	var target := roundi(ratio * _replay.total_steps())
+	if target != _replay.step_index:
+		_replay_seek(target, false)
 
 
 func _on_round_event(event: Dictionary) -> void:
@@ -415,6 +547,12 @@ func _process(delta: float) -> void:
 		_returning = null
 	if game != null and screen == "table":
 		_tick_feedback(delta)
+		if _replay != null and _replay.playing and hide_result:
+			_replay_timer += delta
+			var interval := _replay.step_interval()
+			if _replay_timer >= interval:
+				_replay_timer -= interval
+				_replay_step_next(not _reduced_motion)
 	if _release != null and not _release.committed:
 		_release = null
 	if screen != "table" and screen != "ready":
@@ -487,13 +625,32 @@ func _gui_input(event: InputEvent) -> void:
 		accept_event()
 	elif event is InputEventMouseMotion:
 		_on_pointer_move(event.position)
-		if _press != null or _drag != null or _grip_slider >= 0:
+		if _press != null or _drag != null or _grip_slider >= 0 or _replay_scrubbing:
 			accept_event()
+	elif event is InputEventKey and event.pressed and not event.echo and _replay != null and screen == "table" and hide_result:
+		match event.keycode:
+			KEY_SPACE:
+				_replay_toggle_play()
+				accept_event()
+			KEY_LEFT:
+				_replay_step_prev()
+				accept_event()
+			KEY_RIGHT:
+				_replay.playing = false
+				_replay_step_next(not _reduced_motion)
+				accept_event()
+			KEY_HOME:
+				_replay.playing = false
+				_replay_seek(0, false)
+				accept_event()
+			KEY_END:
+				_replay_jump_end()
+				accept_event()
 
 
 ## 理牌只是本地展示，等待吃碰胡或对手出牌时也可以进行。
 func _can_drag_hand() -> bool:
-	return (screen == "table" and game != null and game.running and game.result == null
+	return (screen == "table" and game != null and _live_game == null and game.running and game.result == null
 		and not hide_result and not _deal_active and not game.dealing
 		and not _draw_in_flight()
 		and not (_fx != null and _fx.kind == "discard" and _fx.join_index >= 0 and _fx_progress() < 1.0)
@@ -525,6 +682,14 @@ func _on_pointer_down(pos: Vector2) -> void:
 				return
 		_handle_tap(pos)
 		return
+	if _replay != null and screen == "table" and hide_result:
+		if REPLAY_TRACK.grow_individual(10, 12, 10, 12).has_point(pos):
+			_replay.playing = false
+			_replay_scrubbing = true
+			_replay_scrub_to(pos.x)
+			return
+		_handle_tap(pos)
+		return
 	_press = null
 	_returning = null
 	_update_hover(pos)
@@ -545,6 +710,9 @@ func _on_pointer_down(pos: Vector2) -> void:
 func _on_pointer_move(pos: Vector2) -> void:
 	if _grip_slider >= 0:
 		_slide_grip(pos.x)
+		return
+	if _replay_scrubbing:
+		_replay_scrub_to(pos.x)
 		return
 	if _drag == null:
 		_update_hover(pos)
@@ -589,6 +757,10 @@ func _on_pointer_up(pos: Vector2) -> void:
 	if _grip_slider >= 0:
 		_slide_grip(pos.x)
 		_grip_slider = -1
+		return
+	if _replay_scrubbing:
+		_replay_scrub_to(pos.x)
+		_replay_scrubbing = false
 		return
 	if not _action_press.is_empty():
 		var action := _action_press
@@ -808,7 +980,12 @@ func _draw() -> void:
 	_desk.begin_frame(_colorblind, game.rules.jing_mask() if in_game else 0, _scene_time)
 	_desk.show_deck(game.wall if in_game else _full_deck(), create < 1.0 and not _editing_grip, create, _scene_time)
 	if in_game:
-		_desk.sync_river(game.river, game.engine.river_seats, game.game_no)
+		var visual_seats := game.engine.river_seats
+		if _replay != null and _view_seat() != Rules.ME:
+			visual_seats = []
+			for s in game.engine.river_seats:
+				visual_seats.append(_visual_seat(s))
+		_desk.sync_river(game.river, visual_seats, game.game_no)
 		# 用上一帧的手牌位置创建动画，再更新这帧的手牌布局。
 		if game.focus != null and game.focus.seq != _focus_seq_seen:
 			_focus_seq_seen = game.focus.seq
@@ -821,7 +998,7 @@ func _draw() -> void:
 		_draw_seat_melds(Rules.ME)
 		_draw_seat_melds(Rules.OPP)
 		_draw_seat_melds(Rules.OPP2)
-		if _show_counts and not game.dealing and (game.result == null or hide_result):
+		if _show_counts and _replay == null and not game.dealing and (game.result == null or hide_result):
 			_draw_counts()
 		_draw_hint()
 		_draw_hand()
@@ -833,6 +1010,10 @@ func _draw() -> void:
 			var easing := 1.0 - exp(-6.0 * p) * cos(5.3 * p)
 			var pos: Vector2 = _returning.from.lerp(d.start, easing)
 			_draw_moving_card(_drag_pose(d, pos), d)
+		if _replay != null and hide_result:
+			if _replay.perspective == RoundReplay.GOD_VIEW:
+				_draw_replay_opponent_hands()
+			_draw_replay_bar()
 	elif _editing_grip:
 		_draw_grip_sample()
 	elif create < 1.0:
@@ -854,10 +1035,11 @@ func _draw() -> void:
 		_draw_rules()
 	if in_game and game.result != null and not _editing_grip:
 		if hide_result:
-			var r := Rect2(552, 208, 176, 40) if _live_game == null else Rect2(1066, 8, 176, 40)
-			rrect(r, Color(0.95, 0.78, 0.35, 0.92), 20, Color(1, 1, 1, 0.5), 1)
-			txt_c("查看结算", r.get_center().x, r.position.y + 27, 17, Color("2a1c08"))
-			_add_hot(r, func(): hide_result = false)
+			if _replay == null:
+				var r := Rect2(552, 208, 176, 40) if _live_game == null else Rect2(1066, 8, 176, 40)
+				rrect(r, Color(0.95, 0.78, 0.35, 0.92), 20, Color(1, 1, 1, 0.5), 1)
+				txt_c("查看结算", r.get_center().x, r.position.y + 27, 17, Color("2a1c08"))
+				_add_hot(r, func(): hide_result = false)
 		else:
 			_draw_result()
 	if _updates.pending and not _update_acknowledged and not (_show_settings or _show_rules or _editing_grip):
@@ -893,15 +1075,17 @@ func _draw_table_panels(enter := 1.0, portraits := true) -> void:
 	draw_set_transform(Vector2.UP * 80 * remaining)
 	draw_tray(game.wall if screen == "table" else _full_deck(), game.game_no, game.rules.config.games_per_room, game.rules.jing_tile if screen == "table" else -1)
 	draw_set_transform(Vector2.DOWN * 86 * remaining)
-	_draw_player(Rules.ME, SELF_RECT, portraits)
+	_draw_player(_logical_seat(Rules.ME), SELF_RECT, portraits)
 	draw_set_transform(Vector2.RIGHT * 190 * remaining)
-	_draw_player(Rules.OPP, AVATAR_RECT, portraits)
+	_draw_player(_logical_seat(Rules.OPP), AVATAR_RECT, portraits)
 	draw_set_transform(Vector2.LEFT * 190 * remaining)
-	_draw_player(Rules.OPP2, AVATAR2_RECT, portraits)
+	_draw_player(_logical_seat(Rules.OPP2), AVATAR2_RECT, portraits)
 	draw_set_transform(Vector2.ZERO)
 
 
 func _seat_active(seat: int) -> bool:
+	if _replay != null:
+		return game.result == null and game.current_seat == seat
 	if game.dealing or game.result != null or not game.running:
 		return false
 	if seat == Rules.ME:
@@ -912,8 +1096,10 @@ func _seat_active(seat: int) -> bool:
 
 
 func _draw_player(seat: int, av: Rect2, portrait: bool) -> void:
-	var right := seat == Rules.OPP
-	var me := seat == Rules.ME
+	var visual := _visual_seat(seat)
+	var right := visual == Rules.OPP
+	var bottom := visual == Rules.ME
+	var dealer := seat == Rules.ME
 	var center := av.get_center()
 	var panel := Rect2(center.x - (130 if right else 22), center.y - 29, 152, 58)
 	var active := _seat_active(seat)
@@ -925,15 +1111,20 @@ func _draw_player(seat: int, av: Rect2, portrait: bool) -> void:
 	if portrait:
 		_portraits.draw(self, seat, center, av.size.x * 0.5, mood, pulse)
 	var x := panel.position.x + (16 if right else 68)
-	txt(game.names[seat], x, panel.position.y + 24, 14 if me and game.names[seat].length() == 4 else 18, C_CREAM)
-	if me:
-		rrect(Rect2(x + 59, panel.position.y + 5, 22, 22), Color("ac3c26"), 4)
-		txt_c("庄", x + 70, panel.position.y + 22, 15, C_CREAM)
+	txt(game.names[seat], x, panel.position.y + 24, 14 if game.names[seat].length() == 4 else 18, C_CREAM)
+	if dealer:
+		var badge_x := x + (64 if right else 59)
+		rrect(Rect2(badge_x, panel.position.y + 5, 22, 22), Color("ac3c26"), 4)
+		txt_c("庄", badge_x + 11, panel.position.y + 22, 15, C_CREAM)
+	var show_hu := bottom or (_replay != null and _replay.perspective == RoundReplay.GOD_VIEW)
+	if show_hu:
 		var shown: Array = game.hands[seat]
-		if game.dealing:
+		if game.dealing and seat == Rules.ME:
 			shown = _deal_order.slice(0, shown.size())
 		var hu: float = game.rules.analyze(shown, game.melds[seat]).hu
 		txt("%s / %s %s" % [_score_text(hu), _score_text(game.threshold(seat)), _unit_name()], x, panel.position.y + 47, 15, C_GOLD)
+	elif _replay != null:
+		txt("%d 张 · 明 %d" % [game.hands[seat].size(), game.melds[seat].size()], x, panel.position.y + 47, 14, Color("ced9c2"))
 	else:
 		txt("明组  %d" % game.melds[seat].size(), x, panel.position.y + 47, 15, Color("ced9c2"))
 	if active and not game.can_self_hu and game.pending_claim == null and game.turn_remaining > 0:
@@ -1010,12 +1201,13 @@ func _draw_river() -> void:
 
 
 func _draw_seat_melds(seat: int) -> void:
+	var visual := _visual_seat(seat)
 	var ms: Array = game.melds[seat]
 	for mi in ms.size():
 		var m = ms[mi]
 		var visible_count: int = _fx.first if _fx_hides_meld(seat, mi) else m.tiles.size()
 		for i in visible_count:
-			_desk.card(m.tiles[i], _desk.meld_pose(seat, mi, i), 2 if m.tiles[i] == _match_tile else 0)
+			_desk.card(m.tiles[i], _desk.meld_pose(visual, mi, i), 2 if m.tiles[i] == _match_tile else 0)
 
 
 func _count_rect(tile: int) -> Rect2:
@@ -1095,6 +1287,17 @@ func _turn_hint() -> String:
 func _draw_hint() -> void:
 	if _editing_grip:
 		return
+	if _replay != null:
+		if not hide_result:
+			return
+		var ev := _replay.current_event()
+		var line: String = ev.get("text", "")
+		if not line.is_empty():
+			var w := tw(line, 19) + 44.0
+			var y := 78.0
+			rrect(Rect2(640 - w * 0.5, y, w, 36), PANEL, 12, C_GOLD if ev.get("key", false) else TRIM, 1)
+			txt_c(line, 640, y + 25, 19, C_GOLD if ev.get("key", false) else C_CREAM)
+		return
 	if _deal_active or _drag != null or game.result != null or _draw_in_flight():
 		return
 	var response := game.pending_claim != null or game.can_self_hu or not game.turn_gangs.is_empty()
@@ -1155,7 +1358,7 @@ func _hand_col_count(tile: int) -> int:
 
 func _sync_hand_cols(draw_index: int) -> void:
 	# 引擎仍持有整手牌。留出最后一张同字牌，其他牌按原列顺序分配下标。
-	var hand: Array = game.hands[Rules.ME]
+	var hand: Array = game.hands[_view_seat()]
 	if _hand_cols.is_empty():
 		if draw_index >= 0:
 			hand = hand.duplicate()
@@ -1213,8 +1416,11 @@ func _insert_tile_into_cols(tile: int) -> Array:
 
 
 func _column_layout(ci: int, n: int) -> Dictionary:
-	var limit := COUNTS_PANEL.position.x if _show_counts else COUNTS_TOGGLE.position.x
-	return _grip.column(ci, n, limit - 12.0)
+	var limit := COUNTS_PANEL.position.x if (_show_counts and _replay == null) else COUNTS_TOGGLE.position.x
+	var layout := _grip.column(ci, n, limit - 12.0)
+	if _replay != null:
+		layout.frame.origin.y -= REPLAY_HAND_LIFT
+	return layout
 
 
 func _selection_lift() -> float:
@@ -1224,8 +1430,13 @@ func _selection_lift() -> float:
 func _draw_hand() -> void:
 	_hand_slots.clear()
 	_hand_layout.clear()
-	var hand: Array = _opening_hand if game.dealing else game.hands[Rules.ME]
-	var draw_index := hand.rfind(game.drawn_tile) if not game.dealing and game.drawn_tile >= 0 else -1
+	var seat := _view_seat()
+	var hand: Array = _opening_hand if game.dealing else game.hands[seat]
+	var show_drawn := game.drawn_tile
+	if _replay != null:
+		var ev := _replay.current_event()
+		show_drawn = ev.tile if ev.get("kind") == "draw" and ev.get("seat") == seat else -1
+	var draw_index := hand.rfind(show_drawn) if not game.dealing and show_drawn >= 0 else -1
 	if not game.dealing:
 		_sync_hand_cols(draw_index)
 	var cols := _hand_cols
@@ -1236,12 +1447,12 @@ func _draw_hand() -> void:
 	var spacing := 1.0
 	var lift := _selection_lift()
 	var joining := -1
-	if _fx != null and _fx.kind == "discard" and _fx.seat == Rules.ME:
+	if _fx != null and _fx.kind == "discard" and _fx.seat == seat:
 		if not _editing_grip:
 			spacing = smoothstep(0.30, 0.74, _fx_progress())
 		if _fx_progress() < 1.0:
 			joining = _fx.join_index
-	elif _fx != null and _fx.kind == "claim" and _fx.seat == Rules.ME and not _editing_grip:
+	elif _fx != null and _fx.kind == "claim" and _fx.seat == seat and not _editing_grip:
 		# 让飞出的牌先离开手牌，再用剩余的吃碰杠动画时间收拢。
 		spacing = smoothstep(0.30, 1.0, _fx_progress())
 	for ci in cols.size():
@@ -1308,15 +1519,17 @@ func _draw_hand() -> void:
 		_draw_hand_column(pile, layout.area.end.y, show_body)
 		column_start += col.size()
 	if draw_index >= 0:
-		var drawn := _draw_loose_card(draw_index)
-		if not new_cache.has(game.drawn_tile):
-			new_cache[game.drawn_tile] = []
-		new_cache[game.drawn_tile].append(drawn.rect)
+		var drawn := _draw_loose_card(draw_index, show_drawn)
+		if not new_cache.has(show_drawn):
+			new_cache[show_drawn] = []
+		new_cache[show_drawn].append(drawn.rect)
 	_hand_cache = new_cache
 
 
 ## 右侧独立牌位只参与点击和出牌，不作为手动理牌的来源或目标。
-func _draw_loose_card(index: int) -> Dictionary:
+func _draw_loose_card(index: int, tile := -1) -> Dictionary:
+	if tile < 0:
+		tile = game.drawn_tile
 	var right := 640.0
 	if not _hand_layout.is_empty():
 		var last: Dictionary = _hand_layout.back()
@@ -1324,8 +1537,9 @@ func _draw_loose_card(index: int) -> Dictionary:
 		right = bounds.end.x
 	var selected := game.selected_index == index and game.my_turn
 	var lift := _selection_lift() if selected else 0.0
-	var rect := Rect2(Vector2(right + Grip.DRAW_GAP, 414.0 - lift), CARD_SIZE)
-	var slot := {"tile": game.drawn_tile, "rect": rect, "local_rect": rect, "pull_rect": rect,
+	var loose_y := (414.0 - REPLAY_HAND_LIFT if _replay != null else 414.0) - lift
+	var rect := Rect2(Vector2(right + Grip.DRAW_GAP, loose_y), CARD_SIZE)
+	var slot := {"tile": tile, "rect": rect, "local_rect": rect, "pull_rect": rect,
 		"hit_rect": rect, "col": -1, "row": 0, "index": index, "pose": Transform2D.IDENTITY,
 		"layer": 0, "stamp": Vector2.RIGHT, "selected": selected, "drawn": true}
 	_hand_slots.append(slot)
@@ -2187,7 +2401,7 @@ func _draw_result() -> void:
 		txt_r("积分 %s  共 %s" % [_signed_hu_text(res.fan), _num_text(_profile.points)], 874, 642, 15, BOOK_MUTED)
 	var back := Rect2(575, 596, 124, 50)
 	var buttons := [TABLE_RECT, SHARE_RECT]
-	var labels := ["查看牌桌", "分享"]
+	var labels := ["回放对局" if _replay != null else "查看牌桌", "分享"]
 	if _live_game == null:
 		buttons.append(back)
 		labels.append("返回房间")
@@ -2245,9 +2459,10 @@ func _meld_slot_rect(seat: int, mi: int, i: int) -> Rect2:
 
 
 func _avatar_rect(seat: int) -> Rect2:
-	if seat == Rules.ME:
+	var visual := _visual_seat(seat)
+	if visual == Rules.ME:
 		return SELF_RECT
-	return AVATAR_RECT if seat == Rules.OPP else AVATAR2_RECT
+	return AVATAR_RECT if visual == Rules.OPP else AVATAR2_RECT
 
 
 func _build_fx() -> void:
@@ -2257,21 +2472,22 @@ func _build_fx() -> void:
 	var kind: String = game.focus.kind
 	var tile: int = int(game.focus.tile)
 	var seat: int = int(game.focus.seat) if game.focus.has("seat") else Rules.ME
-	# 只有本家摸牌播放从牌墙入手的动画，对手摸牌保持静默。
-	if kind == "draw" and seat == Rules.ME:
+	var bottom := _view_seat()
+	# 只有下方视角摸牌播放从牌墙入手的动画，对手摸牌保持静默。
+	if kind == "draw" and seat == bottom:
 		_fx = {"kind": "draw", "tile": tile, "seat": seat}
 	elif kind == "discard":
 		var from_rect: Rect2
 		var layer := 0
 		var stamp := Vector2.RIGHT
 		var automatic := not _discard_origin.has_area()
-		if seat == Rules.ME:
+		if seat == bottom:
 			var arr: Array = _hand_cache.get(tile, [])
 			if _discard_origin.has_area():
 				from_rect = _discard_origin
 				_discard_origin = Rect2()
 			elif arr.size() > 0:
-				# 超时托管没有点击下标，同字时优先打出右侧新牌。
+				# 超时托管或回放没有点击下标，同字时优先打出右侧新牌。
 				from_rect = arr.back()
 			else:
 				from_rect = Rect2(560, 600, 60, 84)
@@ -2281,7 +2497,7 @@ func _build_fx() -> void:
 		var before := {}
 		var kept: Dictionary = {}
 		var loose_discard := false
-		if seat == Rules.ME:
+		if seat == bottom:
 			# 手牌数组删除一张后，其后的下标前移；同字牌仍对应各自的位置。
 			var removed := -1
 			for slot in _hand_slots:
@@ -2303,7 +2519,7 @@ func _build_fx() -> void:
 						if slot.drawn:
 							kept = slot
 		var release: Variant = null
-		if seat == Rules.ME and _release != null and _release.committed:
+		if seat == bottom and _release != null and _release.committed:
 			release = _release.pose
 		elif loose_discard:
 			release = {"center": from_rect.get_center(), "size": CARD_SIZE, "angle": 0.0, "lift": 1.0}
@@ -2330,7 +2546,7 @@ func _build_fx() -> void:
 			if take_river and t == tile:
 				take_river = false
 				from_rect2 = CENTER_RECT
-			elif seat == Rules.ME:
+			elif seat == bottom:
 				var arr2: Array = _hand_cache.get(t, [])
 				var cnt: int = int(hand_used.get(t, 0))
 				if arr2.size() > cnt:
@@ -2341,14 +2557,14 @@ func _build_fx() -> void:
 			else:
 				from_rect2 = _avatar_rect(seat)
 			var origin := Transform3D.IDENTITY
-			if seat == Rules.ME and from_rect2 != CENTER_RECT:
+			if seat == bottom and from_rect2 != CENTER_RECT:
 				origin = _desk.in_hand(from_rect2)
 				for slot in _hand_slots:
 					if slot.rect == from_rect2:
 						origin = _desk.in_hand(from_rect2, slot.layer, slot.pose.get_rotation())
 						break
 			items.append({"tile": t, "from": from_rect2, "origin": origin})
-		var before := _claim_hand_origins(hand_used) if seat == Rules.ME else {}
+		var before := _claim_hand_origins(hand_used) if seat == bottom else {}
 		_fx = {"kind": "claim", "seat": seat, "mi": mi, "first": first, "items": items, "before": before}
 
 
@@ -2357,7 +2573,7 @@ func _claim_hand_origins(used: Dictionary) -> Dictionary:
 	var before := {}
 	var next_index := {}
 	var removed: Array[Dictionary] = []
-	var hand: Array = game.hands[Rules.ME]
+	var hand: Array = game.hands[_view_seat()]
 	for slot in _hand_slots:
 		var tile: int = slot.tile
 		if used.get(tile, 0) > 0:
@@ -2379,12 +2595,13 @@ func _claim_hand_origins(used: Dictionary) -> Dictionary:
 func _join_drawn_card(kept: Dictionary) -> void:
 	var tile: int = kept.tile
 	var dst := _insert_tile_into_cols(tile)
-	var index: int = game.hands[Rules.ME].find(tile)
+	var hand: Array = game.hands[_view_seat()]
+	var index: int = hand.find(tile)
 	for col in _hand_cols:
 		if is_same(col, dst):
 			break
 		index += col.count(tile)
-	for i in range(game.hands[Rules.ME].rfind(tile), index, -1):
+	for i in range(hand.rfind(tile), index, -1):
 		_fx.before[i] = _fx.before[i - 1]
 	_fx.before[index] = kept
 	_fx.join_index = index
@@ -2397,7 +2614,7 @@ func _discard_pose(origin: Rect2, angle: float, p: float) -> Dictionary:
 
 
 func _opponent_origin(seat: int) -> Transform3D:
-	var side := 1 if seat == Rules.OPP else -1
+	var side := 1 if _visual_seat(seat) == Rules.OPP else -1
 	return Transform3D(Basis(Vector3.UP, side * 1.96), Vector3(side * 4.15, .83, -2.0))
 
 
@@ -2413,13 +2630,14 @@ func _insert_card(slot: Dictionary, tile: int, p: float, start: Transform3D) -> 
 func _action_3d(p: float) -> void:
 	if p >= 1.0:
 		return
+	var bottom := _view_seat()
 	match _fx.kind:
 		"discard":
 			if game.river.is_empty():
 				return
 			var origin: Transform3D
 			var start := 0.0
-			if _fx.seat != Rules.ME:
+			if _fx.seat != bottom:
 				origin = _opponent_origin(_fx.seat)
 			elif _fx.release != null:
 				origin = _desk.hand_pose(_fx.release.center, _fx.release.angle, Grip.FRONT)
@@ -2432,17 +2650,111 @@ func _action_3d(p: float) -> void:
 				origin = _desk.hand_pose(pull.center, _fx.angle, _fx.layer)
 			_desk.fly(_fx.tile, origin, _desk.river_pose(-1), smoothstep(start, 1, p), .28)
 		"claim":
+			var visual := _visual_seat(_fx.seat)
 			for i in _fx.items.size():
 				var item: Dictionary = _fx.items[i]
 				var origin: Transform3D
 				if item.from == CENTER_RECT:
 					origin = _desk.claimed
-				elif _fx.seat == Rules.ME:
+				elif _fx.seat == bottom:
 					origin = item.origin
 				else:
 					origin = _opponent_origin(_fx.seat)
 				var u := smoothstep(0, .22, p * CLAIM_FLY - i * .055)
-				_desk.fly(item.tile, origin, _desk.meld_pose(_fx.seat, _fx.mi, _fx.first + i), u)
+				_desk.fly(item.tile, origin, _desk.meld_pose(visual, _fx.mi, _fx.first + i), u)
+
+
+func _draw_replay_opponent_hands() -> void:
+	var ev := _replay.current_event()
+	for visual in [Rules.OPP2, Rules.OPP]:
+		var seat := _logical_seat(visual)
+		var hand: Array = game.hands[seat]
+		var box := Rect2(190, 62, 260, 78) if visual == Rules.OPP2 else Rect2(830, 62, 260, 78)
+		rrect(box, Color("0a2226d8"), 10, TRIM, 1)
+		if hand.is_empty():
+			txt_c("无手牌", box.get_center().x, box.get_center().y + 6, 15, Color("b6cfc4"))
+			continue
+		var drawn_idx := -1
+		if ev.get("kind") == "draw" and ev.get("seat") == seat:
+			drawn_idx = hand.rfind(ev.tile)
+		var per_row := maxi(1, ceili(hand.size() / 2.0))
+		var step := minf(22.5, (box.size.x - 14.0) / per_row)
+		var card_w := minf(21.0, step - 1.0)
+		var card_h := 31.0
+		for i in hand.size():
+			var row := i / per_row
+			var col := i % per_row
+			var rx := box.position.x + 8.0 + col * step
+			var ry := box.position.y + 6.0 + row * (card_h + 4.0)
+			var cr := Rect2(rx, ry, card_w, card_h)
+			if i == drawn_idx:
+				rrect(cr.grow(2.0), Color.TRANSPARENT, 3, C_GOLD, 2)
+			draw_card_head(cr, hand[i], game.rules.is_jing(hand[i]))
+
+
+func _draw_replay_pill(rect: Rect2, label: String, active := false, enabled := true) -> void:
+	var bg := C_GOLD if active else (Color("18423b") if enabled else Color("0d2320"))
+	var border := C_GOLD if active else (TRIM if enabled else Color("60726b44"))
+	var ink := C_INK_BLACK if active else (C_CREAM if enabled else Color("779088"))
+	rrect(rect, bg, 10, border, 1)
+	txt_c(label, rect.get_center().x, rect.get_center().y + 6, 16, ink)
+
+
+func _draw_replay_bar() -> void:
+	# 顶部左右：返回战绩 与 视角切换
+	_draw_replay_pill(REPLAY_BACK, "返回战绩")
+	_add_hot(REPLAY_BACK, _close_replay)
+	_draw_replay_pill(REPLAY_VIEW, "视角 · " + _replay.perspective_label(), _replay.perspective != RoundReplay.GOD_VIEW)
+	_add_hot(REPLAY_VIEW, _replay_cycle_perspective)
+
+	# 底部控制条
+	rrect(REPLAY_BAR, Color("0d2522ee"), 14, TRIM, 1)
+	var total := _replay.total_steps()
+	var ratio := float(_replay.step_index) / float(maxi(1, total))
+	var thumb_x := lerpf(REPLAY_TRACK.position.x, REPLAY_TRACK.end.x, ratio)
+	var track_y := REPLAY_TRACK.get_center().y
+	rrect(REPLAY_TRACK, Color("294842"), 4)
+	if ratio > 0.0:
+		rrect(Rect2(REPLAY_TRACK.position.x, REPLAY_TRACK.position.y, thumb_x - REPLAY_TRACK.position.x, REPLAY_TRACK.size.y), C_GOLD_DEEP, 4)
+	for i in range(1, _replay.events.size()):
+		if _replay.events[i].get("key", false):
+			var kx := lerpf(REPLAY_TRACK.position.x, REPLAY_TRACK.end.x, float(i) / float(maxi(1, total)))
+			draw_circle(Vector2(kx, track_y), 2.5, Color("fff0b8b0"))
+	draw_circle(Vector2(thumb_x, track_y), 11 if _replay_scrubbing else 9, C_GOLD)
+	draw_circle(Vector2(thumb_x, track_y), 3.5, Color("5a3812"))
+	txt_r("%d / %d 步" % [_replay.step_index, total], REPLAY_BAR.end.x - 18, track_y + 6, 15, C_GOLD)
+
+	# 按钮组：初始 / 上一步 / 播放暂停 / 下一步 / 结局 / 倍速
+	var y := 668.0
+	var h := 34.0
+	var b_start := Rect2(268, y, 86, h)
+	var b_prev := Rect2(368, y, 96, h)
+	var b_play := Rect2(478, y, 118, h)
+	var b_next := Rect2(610, y, 96, h)
+	var b_end := Rect2(720, y, 100, h)
+	var b_speed := Rect2(834, y, 82, h)
+	var at_start := _replay.step_index <= 0
+	var at_end := _replay.step_index >= total
+	_draw_replay_pill(b_start, "初始", false, not at_start)
+	_draw_replay_pill(b_prev, "上一步", false, not at_start)
+	_draw_replay_pill(b_play, "暂停" if _replay.playing else ("重播" if at_end else "播放"), _replay.playing)
+	_draw_replay_pill(b_next, "下一步", false, not at_end)
+	_draw_replay_pill(b_end, "查看结算" if at_end else "结局", at_end)
+	_draw_replay_pill(b_speed, _replay.speed_label())
+	if not at_start:
+		_add_hot(b_start, func():
+			_replay.playing = false
+			_replay_seek(0, false))
+		_add_hot(b_prev, _replay_step_prev)
+	_add_hot(b_play, _replay_toggle_play)
+	if not at_end:
+		_add_hot(b_next, func():
+			_replay.playing = false
+			_replay_step_next(not _reduced_motion))
+	_add_hot(b_end, _replay_jump_end)
+	_add_hot(b_speed, func():
+		_replay.cycle_speed()
+		queue_redraw())
 
 
 func _draw_action_fx() -> void:

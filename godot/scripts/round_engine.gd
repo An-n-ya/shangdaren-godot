@@ -10,6 +10,8 @@ var melds: Array = [[], [], []]
 var river: Array[int] = []
 var river_seats: Array[int] = []  # 与 river 同步，吃碰杠打断轮序时仍能定位出牌人。
 var wall_tiles: Array = []
+var initial_deck: Array[int] = []
+var action_log: Array = []
 var phase := Phase.IDLE
 var current_seat := Rules.ME
 var result: Variant = null
@@ -38,6 +40,8 @@ func start(deck: Array = []) -> bool:
 			for _copy in rules.config.copies_per_tile:
 				wall_tiles.append(t)
 		wall_tiles.shuffle()
+	initial_deck.assign(wall_tiles)
+	action_log.clear()
 	# 牌墙底张翻精，仍参与正常摸牌。独立规则表让旧分支保留原精字。
 	if rules.config.flip_jing:
 		rules = Rules.new(rules.config, wall_tiles[0])
@@ -246,6 +250,20 @@ func _meld(action: Dictionary) -> Dictionary:
 	return event
 
 
+func _record_step(before_phase: int, actions: Array) -> void:
+	if initial_deck.is_empty() or actions.is_empty():
+		return
+	var entry_actions := []
+	if before_phase == Phase.CLAIM:
+		var ordered := actions.duplicate()
+		ordered.sort_custom(func(a, b): return a.seat < b.seat)
+		for action in ordered:
+			entry_actions.append(action.duplicate())
+	else:
+		entry_actions.append(actions[0].duplicate())
+	action_log.append({"phase": before_phase, "actions": entry_actions})
+
+
 ## 非法动作返回空字典。整批响应验证通过后才会修改牌局。
 func step(actions: Array = []) -> Dictionary:
 	if phase in [Phase.IDLE, Phase.FINISHED]:
@@ -273,6 +291,7 @@ func step(actions: Array = []) -> Dictionary:
 		if seen.has(action.seat) or action not in legal_actions(action.seat):
 			return {}
 		seen[action.seat] = true
+	_record_step(phase, actions)
 	if phase == Phase.CLAIM:
 		return _resolve(actions)
 	var chosen: Dictionary = actions[0]

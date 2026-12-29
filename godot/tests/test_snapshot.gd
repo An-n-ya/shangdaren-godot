@@ -114,7 +114,13 @@ func _check_page(profile: Profile) -> void:
 		page._gui_input(tap)
 		await process_frame
 		await process_frame
-		assert(not page.visible and view.game != live and view.screen == "table" and view._sealed)
+		assert(not page.visible and view.game != live and view.screen == "table")
+		if view._replay != null:
+			assert(view.hide_result and view._replay.step_index == 0)
+			view._replay_jump_end()
+			await process_frame
+			await process_frame
+		assert(view._sealed and view.game.result != null)
 		if i == 0:
 			assert(view._winning_tile == 23)
 		if not view.game.result.draw:
@@ -125,7 +131,10 @@ func _check_page(profile: Profile) -> void:
 		await process_frame
 		await process_frame
 		assert(view.hide_result)
-		view._handle_tap(Vector2(1154, 28))
+		if view._replay != null:
+			view._replay_jump_end()
+		else:
+			view._handle_tap(Vector2(1154, 28))
 		await process_frame
 		await process_frame
 		view._handle_tap(view.NEXT_RECT.get_center())
