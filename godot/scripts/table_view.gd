@@ -123,11 +123,12 @@ const RETURN_TIME := 0.18
 const SETTINGS_RECT := Rect2(1200, 10, 64, 40)
 const DISCARD_LINE_Y := 300.0
 const CARD_SIZE := Vector2(60.0, 60.0 * LONG_RATIO)
-const REPLAY_BAR := Rect2(206, 636, 868, 74)
-const REPLAY_TRACK := Rect2(232, 650, 718, 8)
+const REPLAY_BAR := Rect2(206, 658, 814, 46)
+const REPLAY_TRACK := Rect2(230, 677, 676, 8)
+const REPLAY_CONTROLS := Rect2(1036, 494, 228, 210)
 const REPLAY_BACK := Rect2(20, 12, 118, 38)
 const REPLAY_VIEW := Rect2(1078, 12, 182, 38)
-const REPLAY_HAND_LIFT := 44.0
+const REPLAY_HAND_LIFT := 24.0
 const GRIP_BUTTON := Rect2(512, 399, 450, 58)
 const GRIP_CANCEL := Rect2(300, 53, 90, 44)
 const GRIP_RESET := Rect2(748, 53, 114, 44)
@@ -1416,7 +1417,7 @@ func _insert_tile_into_cols(tile: int) -> Array:
 
 
 func _column_layout(ci: int, n: int) -> Dictionary:
-	var limit := COUNTS_PANEL.position.x if (_show_counts and _replay == null) else COUNTS_TOGGLE.position.x
+	var limit := REPLAY_CONTROLS.position.x if _replay != null else (COUNTS_PANEL.position.x if _show_counts else COUNTS_TOGGLE.position.x)
 	var layout := _grip.column(ci, n, limit - 12.0)
 	if _replay != null:
 		layout.frame.origin.y -= REPLAY_HAND_LIFT
@@ -2707,7 +2708,7 @@ func _draw_replay_bar() -> void:
 	_draw_replay_pill(REPLAY_VIEW, "视角 · " + _replay.perspective_label(), _replay.perspective != RoundReplay.GOD_VIEW)
 	_add_hot(REPLAY_VIEW, _replay_cycle_perspective)
 
-	# 底部控制条
+	# 底部独立进度条（与右下角按钮区分离，避免误触）
 	rrect(REPLAY_BAR, Color("0d2522ee"), 14, TRIM, 1)
 	var total := _replay.total_steps()
 	var ratio := float(_replay.step_index) / float(maxi(1, total))
@@ -2722,39 +2723,47 @@ func _draw_replay_bar() -> void:
 			draw_circle(Vector2(kx, track_y), 2.5, Color("fff0b8b0"))
 	draw_circle(Vector2(thumb_x, track_y), 11 if _replay_scrubbing else 9, C_GOLD)
 	draw_circle(Vector2(thumb_x, track_y), 3.5, Color("5a3812"))
-	txt_r("%d / %d 步" % [_replay.step_index, total], REPLAY_BAR.end.x - 18, track_y + 6, 15, C_GOLD)
+	txt_r("%d / %d 步" % [_replay.step_index, total], REPLAY_BAR.end.x - 16, track_y + 6, 15, C_GOLD)
 
-	# 按钮组：初始 / 上一步 / 播放暂停 / 下一步 / 结局 / 倍速
-	var y := 668.0
-	var h := 34.0
-	var b_start := Rect2(268, y, 86, h)
-	var b_prev := Rect2(368, y, 96, h)
-	var b_play := Rect2(478, y, 118, h)
-	var b_next := Rect2(610, y, 96, h)
-	var b_end := Rect2(720, y, 100, h)
-	var b_speed := Rect2(834, y, 82, h)
+	# 右下角控制面板：2×3 大按钮，方便拇指操作
+	rrect(REPLAY_CONTROLS, Color("0d2522ee"), 14, TRIM, 1)
+	var pad := 12.0
+	var gap := 10.0
+	var bw := (REPLAY_CONTROLS.size.x - pad * 2.0 - gap) * 0.5
+	var bh := 54.0
+	var x0 := REPLAY_CONTROLS.position.x + pad
+	var x1 := x0 + bw + gap
+	var y0 := REPLAY_CONTROLS.position.y + pad
+	var y1 := y0 + bh + gap
+	var y2 := y1 + bh + gap
+	var b_play := Rect2(x0, y0, bw, bh)
+	var b_speed := Rect2(x1, y0, bw, bh)
+	var b_prev := Rect2(x0, y1, bw, bh)
+	var b_next := Rect2(x1, y1, bw, bh)
+	var b_start := Rect2(x0, y2, bw, bh)
+	var b_end := Rect2(x1, y2, bw, bh)
 	var at_start := _replay.step_index <= 0
 	var at_end := _replay.step_index >= total
-	_draw_replay_pill(b_start, "初始", false, not at_start)
-	_draw_replay_pill(b_prev, "上一步", false, not at_start)
 	_draw_replay_pill(b_play, "暂停" if _replay.playing else ("重播" if at_end else "播放"), _replay.playing)
-	_draw_replay_pill(b_next, "下一步", false, not at_end)
-	_draw_replay_pill(b_end, "查看结算" if at_end else "结局", at_end)
 	_draw_replay_pill(b_speed, _replay.speed_label())
+	_draw_replay_pill(b_prev, "上一步", false, not at_start)
+	_draw_replay_pill(b_next, "下一步", false, not at_end)
+	_draw_replay_pill(b_start, "初始", false, not at_start)
+	_draw_replay_pill(b_end, "查看结算" if at_end else "结局", at_end)
+	_add_hot(b_play, _replay_toggle_play)
+	_add_hot(b_speed, func():
+		_replay.cycle_speed()
+		queue_redraw())
 	if not at_start:
+		_add_hot(b_prev, _replay_step_prev)
 		_add_hot(b_start, func():
 			_replay.playing = false
 			_replay_seek(0, false))
-		_add_hot(b_prev, _replay_step_prev)
-	_add_hot(b_play, _replay_toggle_play)
 	if not at_end:
 		_add_hot(b_next, func():
 			_replay.playing = false
 			_replay_step_next(not _reduced_motion))
 	_add_hot(b_end, _replay_jump_end)
-	_add_hot(b_speed, func():
-		_replay.cycle_speed()
-		queue_redraw())
 
 
 func _draw_action_fx() -> void:
