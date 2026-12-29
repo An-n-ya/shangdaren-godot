@@ -5,6 +5,13 @@ extends TableDraw
 
 const Portraits := preload("res://scripts/portraits.gd")
 var _portraits := Portraits.new()
+const Profile := preload("res://scripts/player_profile.gd")
+const RoundSnapshot := preload("res://scripts/round_snapshot.gd")
+var _live_game: SdrGame
+var _previous_screen := ""
+var _replay_time := ""
+var _profile: Profile
+var _profile_page := preload("res://scripts/profile_page.gd").new()
 var _scene_time := 0.0
 var game: SdrGame
 var screen := "ready"
@@ -198,6 +205,12 @@ func _ready() -> void:
 	# 录屏用固定牌例依赖六组一对。真实发牌、规则速查等仍读取场景配置。
 	var fixture := demo in ["discard", "peng", "claim", "draw", "selfhu", "stalemate", "result", "lose"]
 	game = SdrGame.new(preload("res://rulesets/classic.tres") if fixture else rule_set)
+	_profile = Profile.new() if demo.is_empty() and not _preferences_path.is_empty() else Profile.new("")
+	_profile_page.hide()
+	add_child(_profile_page)
+	_profile_page.saved.connect(_apply_profile)
+	_profile_page.replay_requested.connect(_open_replay)
+	_apply_profile()
 	_load_preferences()
 	_music.stream = preload("res://assets/audio/qingjiang.wav")
 	_music.volume_db = -23.0
@@ -235,7 +248,63 @@ func _clear_interaction() -> void:
 	_hints.reset()
 
 
+func _apply_profile() -> void:
+	game.names[Rules.ME] = _profile.nickname
+	if _room != null:
+		_room.seats[Rules.ME].name = _profile.nickname
+	_portraits.selected = _profile.avatar
+	_portraits.set_photo(_profile.photo)
+
+
+func _open_replay(index: int) -> void:
+	if screen not in ["ready", "room"] or _live_game != null:
+		return
+	var row: Dictionary = _profile.history.at(index)
+	var replay := RoundSnapshot.decode(row.snapshot) if row.get("snapshot") is PackedByteArray else null
+	if replay == null or replay.result.fan != row.delta:
+		if replay != null:
+			replay.free()
+		_profile_page._message = "无法还原这局牌面"
+		return
+	_previous_screen = screen
+	_live_game = game
+	game = replay
+	add_child(game)
+	game.set_process(false)
+	_replay_time = row.time
+	_profile_page.hide()
+	_hot.clear()
+	_clear_interaction()
+	_hand_cols.clear()
+	_fx = null
+	_focus_seq_seen = 0
+	screen = "table"
+	hide_result = false
+	_start_score()
+	_skip_score()
+
+
+func _close_replay() -> void:
+	game.queue_free()
+	game = _live_game
+	_live_game = null
+	screen = _previous_screen
+	_focus_seq_seen = -1
+	_review = false
+	hide_result = false
+	_hot.clear()
+	_hand_cols.clear()
+	_hand_slots.clear()
+	_profile_page.show()
+
+
 func _on_round_event(event: Dictionary) -> void:
+	if event.kind == "finished":
+		var snapshot := RoundSnapshot.encode(game)
+		if not _profile.record(game.result, game.names, snapshot):
+			_toast_msg("本局记录未能保存到本机")
+		elif snapshot.is_empty():
+			_toast_msg("已记录积分，未能保存盘面")
 	_clear_interaction()
 	# 本家牌数或牌位可能已变化，不能继续使用旧的拖拽下标。
 	if event.kind == "finished" or event.get("seat", -1) == Rules.ME:
@@ -770,7 +839,7 @@ func _draw() -> void:
 		_draw_ready(create)
 	if not in_game and not _editing_grip and _room != null and create > 0.60:
 		_draw_room(smoothstep(0.60, 1.0, create), opening)
-	if not _editing_grip:
+	if not _editing_grip and _live_game == null:
 		_draw_side_buttons()
 	if in_game and game.result == null and not _show_rules and not _show_settings:
 		_draw_actions()
@@ -785,9 +854,9 @@ func _draw() -> void:
 		_draw_rules()
 	if in_game and game.result != null and not _editing_grip:
 		if hide_result:
-			var r := Rect2(552, 208, 176, 40)
+			var r := Rect2(552, 208, 176, 40) if _live_game == null else Rect2(1066, 8, 176, 40)
 			rrect(r, Color(0.95, 0.78, 0.35, 0.92), 20, Color(1, 1, 1, 0.5), 1)
-			txt_c("查看结算", 640, 235, 17, Color("2a1c08"))
+			txt_c("查看结算", r.get_center().x, r.position.y + 27, 17, Color("2a1c08"))
 			_add_hot(r, func(): hide_result = false)
 		else:
 			_draw_result()
@@ -856,10 +925,10 @@ func _draw_player(seat: int, av: Rect2, portrait: bool) -> void:
 	if portrait:
 		_portraits.draw(self, seat, center, av.size.x * 0.5, mood, pulse)
 	var x := panel.position.x + (16 if right else 68)
-	txt(game.names[seat], x, panel.position.y + 24, 18, C_CREAM)
+	txt(game.names[seat], x, panel.position.y + 24, 14 if me and game.names[seat].length() == 4 else 18, C_CREAM)
 	if me:
-		rrect(Rect2(x + 44, panel.position.y + 5, 22, 22), Color("ac3c26"), 4)
-		txt_c("庄", x + 55, panel.position.y + 22, 15, C_CREAM)
+		rrect(Rect2(x + 59, panel.position.y + 5, 22, 22), Color("ac3c26"), 4)
+		txt_c("庄", x + 70, panel.position.y + 22, 15, C_CREAM)
 		var shown: Array = game.hands[seat]
 		if game.dealing:
 			shown = _deal_order.slice(0, shown.size())
@@ -1413,6 +1482,7 @@ func _create_room() -> void:
 	if screen != "ready":
 		return
 	_room = Room.new()
+	_room.seats[Rules.ME].name = _profile.nickname
 	_hot.clear()
 	_opening_t = _time
 	screen = "room" if _reduced_motion else "creating"
@@ -1509,6 +1579,7 @@ func _return_to_room() -> void:
 	game.stop_to_ready()
 	if _room == null:
 		_room = Room.new()
+		_room.seats[Rules.ME].name = _profile.nickname
 	_room.reset_match()
 	_opening_t = _time
 	screen = "room" if _reduced_motion else "returning"
@@ -1532,6 +1603,13 @@ func _draw_ready(t: float) -> void:
 		txt_c("玩法说明", 640, 638 + dy, 20, C_CREAM * tint)
 		rrect(Rect2(598, 648 + dy, 84, 1), TRIM * tint, 0)
 	if screen == "ready":
+		var badge := Rect2(24, 22, 226, 74)
+		rrect(badge, PANEL, 37, TRIM, 1)
+		_portraits.draw(self, Rules.ME, Vector2(62, 59), 31, Portraits.Mood.IDLE)
+		txt(_profile.nickname, 108, 54, 21, C_CREAM)
+		txt("积分  " + _num_text(_profile.points), 108, 80, 16, C_GOLD)
+		txt_r("档案", 230, 53, 15, C_GOLD)
+		_add_hot(badge, _profile_page.open.bind(_profile))
 		_add_hot(START_RECT, _create_room)
 		_add_hot(RULES_RECT, _open_rules)
 
@@ -1566,6 +1644,7 @@ func _draw_room(reveal: float, opening: float) -> void:
 			"开始匹配", 36, alpha)
 		txt_c("空位将自动补入人机", 640, 631 + dy, 19, C_CREAM * tint)
 		if screen == "room":
+			_add_hot(Rect2(RoomDraw.CENTERS[Rules.ME] - Vector2(90, 78), Vector2(180, 208)), _profile_page.open.bind(_profile))
 			_add_hot(RoomDraw.BACK, _leave_room)
 			_add_hot(RoomDraw.RULES, _open_rules)
 			_add_hot(START_RECT, _start_match)
@@ -1938,7 +2017,7 @@ func _start_score() -> void:
 			if not col.exposed and _winning_tile in col.tiles:
 				col.winning = col.tiles.find(_winning_tile)
 				break
-	if _reduced_motion:
+	if _reduced_motion and _live_game == null:
 		_skip_score()
 		if not res.draw:
 			_sounds.play("seal")
@@ -2075,7 +2154,7 @@ func _draw_result() -> void:
 	if not res.draw:
 		var pose := Portraits.Mood.WIN if _sealed else Portraits.Mood.THINK
 		_portraits.draw(self, res.winner_seat, Vector2(491, 96), 31, pose)
-	txt_c(title, 640, 115, 43, BOOK_INK, BRUSH)
+	txt_c(title, 634, 110, 31 if title.length() > 6 else 39, BOOK_INK, BRUSH)
 	if _sealed and not res.draw:
 		var won: bool = res.winner_seat == Rules.ME
 		var ink := C_INK_RED if won else BOOK_MUTED
@@ -2099,11 +2178,20 @@ func _draw_result() -> void:
 	if not _sealed:
 		txt_c("轻点跳过", 640, 628, 18, BOOK_MUTED)
 		return
-	txt_r("我的得分  %s" % _signed_qty_text(res.fan), 864, 629, 21, C_INK_RED if res.fan > 0 else BOOK_INK)
+	txt_r("本局  " + _signed_qty_text(res.fan), 874, 616, 18, C_INK_RED if res.fan > 0 else BOOK_INK)
+	if _live_game != null:
+		txt_r("积分  " + _signed_hu_text(res.fan), 874, 642, 17, BOOK_MUTED)
+		txt("历史对局", 578, 615, 16, BOOK_MUTED)
+		txt(_replay_time, 578, 641, 16, BOOK_MUTED)
+	else:
+		txt_r("积分 %s  共 %s" % [_signed_hu_text(res.fan), _num_text(_profile.points)], 874, 642, 15, BOOK_MUTED)
 	var back := Rect2(575, 596, 124, 50)
-	var buttons := [TABLE_RECT, SHARE_RECT, back]
-	var labels := ["查看牌桌", "分享", "返回房间"]
-	_add_hot(back, _return_to_room)
+	var buttons := [TABLE_RECT, SHARE_RECT]
+	var labels := ["查看牌桌", "分享"]
+	if _live_game == null:
+		buttons.append(back)
+		labels.append("返回房间")
+		_add_hot(back, _return_to_room)
 	if not res.draw:
 		buttons.append(REVIEW_RECT)
 		labels.append("返回结算" if _review else "复盘")
@@ -2115,6 +2203,10 @@ func _draw_result() -> void:
 	_add_hot(TABLE_RECT, func():
 		hide_result = true)
 	_add_hot(SHARE_RECT, _share_result)
+	if _live_game != null:
+		draw_lacquer_button(NEXT_RECT, "返回记录", 30)
+		_add_hot(NEXT_RECT, _close_replay)
+		return
 	draw_lacquer_button(NEXT_RECT, "下一局", 30)
 	_add_hot(NEXT_RECT, func():
 		game.game_no = game.game_no % game.rules.config.games_per_room + 1

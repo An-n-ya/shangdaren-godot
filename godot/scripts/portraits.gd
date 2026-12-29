@@ -2,6 +2,10 @@ extends RefCounted
 ## 图集从上到下是阿杰、未央、洋洋。从左到右是闲坐、思考、庆祝。
 enum Mood { IDLE, THINK, WIN }
 const ATLAS := preload("res://assets/players/tea_guests.png")
+const ATLASES := [ATLAS, preload("res://assets/players/jade.png"), preload("res://assets/players/peony.png")]
+var selected := 0
+var photo: Texture2D
+var _photo_uv := PackedVector2Array()
 const ROWS := [2, 1, 0]
 const SEGMENTS := 48
 var _circle := PackedVector2Array()
@@ -11,6 +15,8 @@ var _uv := []
 func _init() -> void:
 	for i in SEGMENTS:
 		_circle.append(Vector2.RIGHT.rotated(TAU * i / SEGMENTS))
+	for point in _circle:
+		_photo_uv.append((point + Vector2.ONE) * 0.5)
 	for seat in Rules.SEATS:
 		var poses := []
 		for mood in Mood.size():
@@ -38,4 +44,16 @@ func draw(canvas: CanvasItem, seat: int, center: Vector2, radius: float, mood: M
 	canvas.draw_circle(center, radius + 3, gold * tint, true, -1, true)
 	canvas.draw_circle(center, radius + 1.5, Color("312218") * tint, true, -1, true)
 	var transform := Transform2D(0.0, Vector2.ONE * radius, 0.0, center)
-	canvas.draw_colored_polygon(transform * _circle, tint, _uv[seat][mood], ATLAS)
+	var index := selected if seat == Rules.ME else seat
+	if index < 0 and photo != null:
+		canvas.draw_colored_polygon(transform * _circle, tint, _photo_uv, photo)
+	else:
+		index = maxi(index, 0)
+		canvas.draw_colored_polygon(transform * _circle, tint, _uv[index % 3][mood], ATLASES[floori(index / 3.0)])
+
+
+func set_photo(bytes: PackedByteArray) -> void:
+	photo = null
+	var image := Image.new()
+	if not bytes.is_empty() and image.load_png_from_buffer(bytes) == OK:
+		photo = ImageTexture.create_from_image(image)

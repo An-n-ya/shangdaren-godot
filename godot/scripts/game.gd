@@ -75,11 +75,12 @@ var _focus_seq := 0
 var _auto_discard := false
 
 
-func _init(source: RuleSet = Rules.DEFAULT) -> void:
+func _init(source: RuleSet = Rules.DEFAULT, replay := false) -> void:
 	_table_rules = Rules.new(source)
 	engine = NativeRound.new(_table_rules)
 	_strategy = Strategy.new(rules)
-	policy.setup(engine)
+	if not replay:
+		policy.setup(engine)
 
 
 func _process(delta: float) -> void:
