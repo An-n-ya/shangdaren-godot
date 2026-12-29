@@ -17,6 +17,7 @@ def test():
         publish.PUB.write_bytes(publish.openssl("pkey", "-in", publish.KEY, "-pubout"))
         (root / "project.godot").write_text(f'config_version=5\n[application]\nconfig/name="{root.name}"\n')
         shutil.copy("godot/scripts/boot.gd", root)
+        shutil.copy("godot/scripts/update_status.gd", root)
         shutil.copy("release/test_update.gd", root)
         for revision in (1, 2):
             body = bytes([revision]) * 219026

@@ -36,6 +36,7 @@ def test(root):
     (root / "project.binary").unlink(missing_ok=True)
     expected.extend((o, n) for o, n, path, _ in json.loads(index)["files"] if path == "project.binary")
     (root / "project.godot").write_text(f'config_version=5\n[application]\nconfig/name="{root.name}"\n')
+    (root / "status.gd").write_bytes(Path("godot/scripts/update_status.gd").read_bytes())
     (root / "runner.gd").write_text('''extends SceneTree
 func _initialize():
     run.call_deferred()
@@ -46,12 +47,20 @@ func run():
     boot.directory = DirAccess.open(boot.ROOT)
     for name in boot.directory.get_files():
         boot.directory.remove(name)
+    var status = load("res://status.gd").new()
+    status.watch(boot, func(_revision): quit(1))
+    assert(status.pending == 0)
     await boot._check()
+    await create_timer(1.6).timeout
     var data = boot._read("pending")
     var ok = not data.is_empty() and boot._valid(boot.ROOT + data.pck.hash + ".pck", data.pck)
     for name in boot.directory.get_files():
         boot.directory.remove(name)
-    quit(0 if ok else 1)
+    if "corrupt_full" in OS.get_cmdline_user_args():
+        ok = data.is_empty() and status.pending == 0
+    else:
+        ok = ok and status.pending == 7
+    quit(0 if ok and status.current == 0 else 1)
 ''')
 
     class Handler(BaseHTTPRequestHandler):
@@ -73,7 +82,7 @@ func run():
                     data = bytes(len(data))
             else:
                 full.append(self.path)
-                data = pack
+                data = bytes(len(pack)) if mode == "corrupt_full" else pack
             self.send_response(status)
             self.send_header("Content-Length", str(len(data)))
             self.end_headers()
@@ -85,10 +94,10 @@ func run():
         base = next(line for line in script.splitlines() if line.startswith("const BASE"))
         script = script.replace(base, f'const BASE := "http://127.0.0.1:{server.server_port}/"')
         (root / "client.gd").write_text(script.replace("func _ready()", "func disabled_ready()"))
-        for mode in ["delta", "bad_index", "ignored", "bad_bytes", "legacy"]:
+        for mode in ["delta", "bad_index", "ignored", "bad_bytes", "legacy", "corrupt_full"]:
             ranges, full = [], []
-            blob = publish.sign(manifest if mode == "legacy" else dict(manifest, index=descriptor(index)))
-            subprocess.run(["godot", "--headless", "--path", root, "--script", "runner.gd"],
+            blob = publish.sign(manifest if mode in ("legacy", "corrupt_full") else dict(manifest, index=descriptor(index)))
+            subprocess.run(["godot", "--headless", "--path", root, "--script", "runner.gd", "--", mode],
                            check=True, timeout=30)
             if mode == "delta":
                 assert not full and ranges == sorted(expected), ranges

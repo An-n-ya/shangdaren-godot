@@ -27,6 +27,7 @@ func _initialize() -> void:
 	_check(music != null and track.loop_mode == AudioStreamWAV.LOOP_FORWARD and track.loop_begin == 0
 		and absf(float(track.loop_end) / track.mix_rate - track.get_length()) < 0.001, "大厅音乐整曲循环")
 	_check_zones(v)
+	await _check_update_notice(v)
 	_check_title_cards(v)
 	_check_long_card(v)
 	await _check_deal(v)
@@ -321,6 +322,24 @@ func _check_zones(v) -> void:
 				_check(false, "区域重叠 %s 和 %s" % [rects[i], rects[j]])
 				return
 	_check(true, "三家明牌、未见牌表、手牌、焦点牌和工具入口不重叠")
+
+
+func _check_update_notice(v) -> void:
+	v._updates.current = 101
+	v._updates.pending = 102
+	await _frames(2)
+	v._handle_tap(Vector2(886, 35))
+	await _frames(2)
+	_check(v._update_acknowledged and v.screen == "ready", "关闭更新提示不触发大厅操作")
+	v._handle_tap(v.SETTINGS_RECT.get_center())
+	await _frames(2)
+	_check(v._show_settings and v._updates.pending == 102 and v._updates.version_label().ends_with("101"),
+			"设置保留待重启版本，当前版本仍为已生效版本")
+	v._handle_tap(Vector2(874, 560))
+	v._updates.current = 0
+	v._updates.pending = 0
+	v._update_acknowledged = false
+	await _frames(2)
 
 
 func _check_grip(v) -> void:

@@ -70,6 +70,8 @@ var _focus_seq_seen := -1
 var _focus_t := -99.0
 var _result_seq_seen := 0
 var _claim_seq_seen := 0
+var _updates := preload("res://scripts/update_status.gd").new()
+var _update_acknowledged := false
 var _toast := ""
 var _toast_t := -99.0
 var _deal_active := false
@@ -212,6 +214,7 @@ func _ready() -> void:
 	game.deal_made.connect(_on_deal_made)
 	set_process(true)
 	set_meta("table_ready", true)
+	_updates.watch(get_parent(), func(revision: int): _toast_msg("更新成功，当前版本 %d" % revision))
 	if not demo.is_empty():
 		_run_demo(demo, _argument("--shot="))
 
@@ -788,10 +791,32 @@ func _draw() -> void:
 			_add_hot(r, func(): hide_result = false)
 		else:
 			_draw_result()
+	if _updates.pending and not _update_acknowledged and not (_show_settings or _show_rules or _editing_grip):
+		_draw_update_notice()
 	if _toast != "" and _time - _toast_t < 2.2:
 		var a: float = clamp(1.0 - (_time - _toast_t - 1.6) / 0.6, 0.0, 1.0)
-		rrect(Rect2(520, 670, 240, 34), Color(0.05, 0.1, 0.2, 0.85 * a), 17)
-		txt_c(_toast, 640, 693, 14, Color(1, 1, 1, a))
+		var width := maxf(240, tw(_toast, 18) + 44)
+		rrect(Rect2(640 - width / 2, 666, width, 42), Color(0.05, 0.1, 0.2, 0.9 * a), 21)
+		txt_c(_toast, 640, 694, 18, Color(1, 1, 1, a))
+
+
+func _draw_update_notice() -> void:
+	if screen == "table":
+		# 不拦截出牌手势，不盖住中间的牌堆和精字。
+		if game.result == null:
+			rrect(Rect2(838, 12, 344, 42), PANEL, 10, TRIM, 1)
+			txt_c("更新已下载，牌局结束后请重启游戏", 1010, 40, 18, C_GOLD)
+		return
+	if screen not in ["ready", "room"]:
+		return
+	var bar := Rect2(332, 8, 616, 54)
+	rrect(bar, Color("102a26fa"), 14, C_GOLD_DEEP, 1)
+	txt("更新已下载", 354, 42, 20, C_GOLD)
+	txt("请完全退出游戏，再打开以启用新版", 474, 42, 19, C_CREAM)
+	var done := Rect2(836, 15, 100, 40)
+	rrect(done, C_GOLD, 20)
+	txt_c("知道了", 886, 41, 18, C_INK_BLACK)
+	_add_hot(done, func(): _update_acknowledged = true)
 
 
 func _draw_table_panels(enter := 1.0, portraits := true) -> void:
@@ -1731,7 +1756,7 @@ func _draw_settings() -> void:
 	draw_rect(Rect2(0, 0, 1280, 720), Color(0, 0, 0, 0.45))
 	rrect(Rect2(280, 110, 720, 500), Color("102a26"), 18, C_GOLD_DEEP, 2)
 	txt("设置", 320, 161, 26, C_CREAM)
-	txt_r("上大人 · 离线对局", 960, 158, 15, Color("b6cfc4"))
+	txt_r(_updates.version_label(), 960, 158, 18, Color("b6cfc4"))
 	draw_line(Vector2(308, 184), Vector2(972, 184), TRIM)
 	draw_line(Vector2(480, 204), Vector2(480, 492), TRIM)
 	for i in SETTINGS_TABS.size():
@@ -1761,6 +1786,9 @@ func _draw_settings() -> void:
 		var back := Rect2(308, 534, 144, 52)
 		rrect(back, Color(1, 1, 1, 0.06), 26, TRIM, 1)
 		_setting_choice(back, "返回房间", false, _return_to_room)
+	if _updates.pending:
+		txt("新版 %d 已下载" % _updates.pending, 490, 554, 18, C_GOLD)
+		txt("完全退出游戏再打开即可生效", 490, 580, 17, C_CREAM)
 	var close := Rect2(786, 534, 176, 52)
 	rrect(close, C_GOLD, 26)
 	txt_c("关闭", 874, 567, 19, C_INK_BLACK)
