@@ -134,7 +134,7 @@ var _desk := preload("res://scripts/desk_3d.gd").new()
 
 
 func _load_preferences() -> void:
-	if OS.has_feature("sdr_v3") and game.policy.available():
+	if game.policy.available():
 		game.ai_level = SdrGame.Strategy.Level.V3
 		_coach = 2
 	var config := ConfigFile.new()
@@ -206,6 +206,7 @@ func _ready() -> void:
 	game.deal_prepared.connect(_on_deal_prepared)
 	game.deal_made.connect(_on_deal_made)
 	set_process(true)
+	set_meta("table_ready", true)
 	if not demo.is_empty():
 		_run_demo(demo, _argument("--shot="))
 

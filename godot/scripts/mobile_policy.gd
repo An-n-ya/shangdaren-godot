@@ -52,6 +52,13 @@ func setup(engine) -> void:
 		if not saved.is_empty():
 			_use(saved, true)
 			return
+	# 手动导入优先，远程家庭模型也必须通过原生规则校验。
+	var remote: String = Engine.get_meta("family_update", "")
+	if builtin_path == BUILTIN and not remote.is_empty():
+		var updated := _read(remote)
+		if not updated.is_empty():
+			_use(updated, false)
+			return
 	_use(_read(builtin_path), false)
 
 

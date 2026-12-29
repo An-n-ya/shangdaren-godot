@@ -68,13 +68,13 @@ python training/validate.py training/checkpoints/v2/bc.pt --device cpu --deals 5
 
 每条 128 字节，仅记录有多个合法选项的决策。前 120 字节由离线采集和在线环境共用的 Rust 编码器生成。依次为手牌 24、未见数 24、本座明组及杠 24、弃牌、杠动作及翻精标记 24、规则签名 18、本座、牌墙余量、响应牌加一、特殊动作位、出牌座加一、组数。家庭玩法中第 72～95 字节的低三位依次表示可弃牌、可暗抛、该字为本局翻精。签名第 9 字节为 2，最后一项为明抛分。末 8 字节依次为动作、胜者（3 表示流局）、小端 u16 半胡数、u32 局号。动作 0～23 弃牌、24～47 暗杠或补杠、48～52 过吃碰明杠胡。模型不读取局号、结果、他家暗手或牌墙顺序。
 
-## Android V3 体验版
+## Android 合并版
 
-独立包名 com.shangdaren.game.v3，ARM64，默认 V3 智能和双版对比。APK 使用本机调试证书签名，适合直接安装测试。正式商店发布需另行配置签名。体验版不影响原版存档。
+包名 com.shangdaren.game，ARM64，首次使用默认 V3 智能和双版对比。APK 使用本机调试证书签名，适合直接安装测试。正式商店发布需另行配置签名。可覆盖安装普通版，原独立 V3 包的数据不会自动迁入。见[热更新说明](../release/README.md)。
 
 在设置中切换对手和提示。金色牌框指向 V3 推荐弃牌，顶部同时显示 V3 与 V2 的动作。导入按钮通过系统文件选择器读取 .sdr 文件，用内置可撤销替换。文件仅包含固定形状的权重、版本、规则签名和校验和，不包含 Python 或可执行脚本。校验和用于发现损坏，不能证明来源，请只导入自己导出的模型。模型与玩法签名必须完全一致。规则不匹配或推理失败时走 V2。替换同规则同结构的权重无需重打 APK。
 
-从仓库根目录构建，桌面先运行 engine/install.sh。Android 需要 Godot 4.8 的导出模板、Android SDK、JDK、NDK 和 Rust 的 aarch64-linux-android 目标。本次使用 NDK 29 和 16 KiB 页对齐。可指定 DEBUG_KEYSTORE、JAVA_HOME、ANDROID_HOME、BUILD_TOOLS。
+从仓库根目录构建，桌面先运行 engine/install.sh。Android 需要 Godot 4.8 的导出模板、Android SDK、JDK、NDK 和 Rust 的 aarch64-linux-android 目标。构建脚本启用 16 KiB 页对齐。可指定 DEBUG_KEYSTORE、JAVA_HOME、ANDROID_HOME、BUILD_TOOLS。
 
 ```sh
 source training/.venv/bin/activate
@@ -86,4 +86,4 @@ ANDROID_NDK_HOME="$ANDROID_HOME/ndk/29.0.14206865" engine/android.sh
 # 已交叉编译时也可用 engine/android.sh build/libsdr_bridge.so
 ```
 
-测试输出 build/shangdaren-v3.apk。移动推理只取策略输出，按当前合法动作筛选。价值和 Q 头尚未接入玩家提示。
+测试输出 build/shangdaren-update.apk。移动推理只取策略输出，按当前合法动作筛选。价值和 Q 头尚未接入玩家提示。

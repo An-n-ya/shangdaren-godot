@@ -5,7 +5,7 @@ config_version=5
 
 config/name="上大人"
 config/icon="res://assets/branding/icon.png"
-run/main_scene="res://scenes/Main.tscn"
+run/main_scene="res://scenes/Boot.tscn"
 config/features=PackedStringArray("4.8", "GL Compatibility")
 boot_splash/bg_color=Color(0.07, 0.12, 0.24, 1)
 boot_splash/show_image=false

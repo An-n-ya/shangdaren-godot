@@ -1,5 +1,5 @@
 #!/bin/bash
-# Build a separate Android playtest package without changing the normal export preset.
+# Build the unified Android app with its native AI and offline assets.
 set -eu
 cd "$(dirname "$0")/.."
 root=$PWD
@@ -17,7 +17,7 @@ if [[ $# -eq 0 ]]; then
 else
   lib=$1
 fi
-dir=$(mktemp -d "$root/build/v3-export.XXXXXXXX")
+dir=$(mktemp -d "$root/build/android-export.XXXXXXXX")
 trap 'rm -rf "$dir"' EXIT
 cp -R godot/. "$dir/"
 mkdir -p "$dir/native"
@@ -37,16 +37,11 @@ esac
 if [[ ! -f godot/.sdr/libsdr_bridge.$ext ]]; then engine/install.sh; fi
 cp godot/.sdr/libsdr_bridge.$ext "$dir/native/"
 echo "$platform.$(uname -m | sed s/aarch64/arm64/) = \"res://native/libsdr_bridge.$ext\"" >> "$dir/native/android.gdextension"
-sed -e 's/package\/unique_name="com.shangdaren.game"/package\/unique_name="com.shangdaren.game.v3"/' \
-    -e 's/package\/name="上大人"/package\/name="上大人 V3"/' \
-    -e 's/custom_features=""/custom_features="sdr_v3"/' \
-    -e 's/include_filter=""/include_filter="models\/*.sdr"/' \
-    -e 's/version\/name="1.0"/version\/name="1.1-v3"/' \
-    -e 's/package\/signed=true/package\/signed=false/' godot/export_presets.cfg > "$dir/export_presets.cfg"
+sed -e 's/package\/signed=true/package\/signed=false/' godot/export_presets.cfg > "$dir/export_presets.cfg"
 godot --headless --editor --path "$dir" --import
 godot --headless --path "$dir" --export-release Android "$dir/raw.apk"
 tools="${ANDROID_HOME:-$HOME/Library/Android/sdk}/build-tools/${BUILD_TOOLS:-36.1.0}"
-apk="$root/build/shangdaren-v3.apk"
+apk="$root/build/shangdaren-update.apk"
 "$tools/zipalign" -f -P 16 4 "$dir/raw.apk" "$dir/aligned.apk"
 "$tools/apksigner" sign --ks "${DEBUG_KEYSTORE:-$HOME/Library/Application Support/Godot/keystores/debug.keystore}" --ks-pass pass:android --ks-key-alias androiddebugkey --out "$apk" "$dir/aligned.apk"
 "$tools/apksigner" verify "$apk"

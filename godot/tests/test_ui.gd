@@ -323,7 +323,10 @@ func _check_grip(v) -> void:
 	_check(v._grip.values == Vector3i.ZERO, "默认平铺")
 	v._handle_tap(v.SETTINGS_RECT.get_center())
 	await _frames(2)
-	_check(v.game.ai_level == SdrGame.Strategy.Level.V2, "默认使用 V2 收益策略")
+	if v.game.policy.available():
+		_check(v.game.ai_level == SdrGame.Strategy.Level.V3 and v._coach == 2, "默认 V3 并展示双版选牌")
+	else:
+		_check(v.game.ai_level == SdrGame.Strategy.Level.V2, "模型不可用时回退 V2")
 	v._handle_tap(v.AI_V1.get_center())
 	await _frames(2)
 	_check(v.game.ai_level == SdrGame.Strategy.Level.V1, "设置可切换到 V1 进张策略")
