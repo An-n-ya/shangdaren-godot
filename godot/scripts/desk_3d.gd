@@ -5,6 +5,7 @@ const CARD := preload("res://assets/desk/card.glb")
 const PRINT := preload("res://assets/desk/print.gdshader")
 const CONTACT := preload("res://assets/desk/contact.gdshader")
 const ATLAS := preload("res://assets/desk/faces.webp")
+const CLASSIC_ATLAS := preload("res://assets/desk/faces_classic.webp")
 const BACK := preload("res://assets/desk/reverse.webp")
 const MAPS := {"Baize": preload("res://assets/desk/baize.webp"),
 	"Walnut": preload("res://assets/desk/walnut.webp")}
@@ -35,6 +36,7 @@ var _shade := PlaneMesh.new()
 var _pool: Array[MeshInstance3D] = []
 var _used := 0
 var _marks := false
+var _classic_faces := false
 var _jing_mask := 0
 var _seconds := 0.0
 var _random := RandomNumberGenerator.new()
@@ -122,7 +124,7 @@ func _ready() -> void:
 		title.mesh = _mesh
 		var face := ShaderMaterial.new()
 		face.shader = TITLE
-		face.set_shader_parameter("atlas", ATLAS)
+		_set_print(face)
 		face.set_shader_parameter("paper", PAPER)
 		face.set_shader_parameter("tile", i)
 		title.set_surface_override_material(0, face)
@@ -207,6 +209,20 @@ func title_pose(i: int, t: float, count: int, scene_time: float) -> Transform3D:
 	return pose * Transform3D(spread, offset)
 
 
+func set_classic_faces(enabled: bool) -> void:
+	if enabled == _classic_faces:
+		return
+	_classic_faces = enabled
+	for card in _titles + _pool:
+		_set_print(card.get_surface_override_material(0))
+
+
+func _set_print(material: ShaderMaterial) -> void:
+	material.set_shader_parameter("atlas", CLASSIC_ATLAS if _classic_faces else ATLAS)
+	if material.shader == TITLE:
+		material.set_shader_parameter("classic", _classic_faces)
+
+
 func begin_frame(marks: bool, jing_mask := 0, seconds := 0.0) -> void:
 	_used = 0
 	_marks = marks
@@ -219,14 +235,14 @@ func end_frame() -> void:
 		_pool[i].hide()
 
 
-func card(tile: int, pose: Transform3D, accent := 0, drawn := false, resting := true, stamp := Vector2.RIGHT) -> void:
+func card(tile: int, pose: Transform3D, accent := 0, drawn := false, resting := true) -> void:
 	if _used == _pool.size():
 		var obj := MeshInstance3D.new()
 		obj.hide()
 		obj.mesh = _mesh
 		var print_mat := ShaderMaterial.new()
 		print_mat.shader = PRINT
-		print_mat.set_shader_parameter("atlas", ATLAS)
+		_set_print(print_mat)
 		obj.set_surface_override_material(0,print_mat)
 		var shadow := MeshInstance3D.new()
 		shadow.mesh = _shade
@@ -245,7 +261,6 @@ func card(tile: int, pose: Transform3D, accent := 0, drawn := false, resting := 
 	mat.set_shader_parameter("marks", _marks)
 	mat.set_shader_parameter("jing", tile >= 0 and (_jing_mask & (1 << tile)) != 0)
 	mat.set_shader_parameter("seconds", _seconds)
-	mat.set_shader_parameter("stamp", stamp)
 	instance.get_child(0).visible = resting
 	instance.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON if resting and pose.origin.y < 0.9 else GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	_reveal(instance)

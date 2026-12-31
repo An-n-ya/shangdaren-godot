@@ -1,10 +1,12 @@
 """Bake paper, textile and timber maps. Run with Python, Pillow and NumPy."""
 from pathlib import Path
 from math import pi, cos, sin
-from PIL import Image, ImageDraw, ImageFont
+import sys
+from PIL import Image, ImageDraw, ImageOps
 import numpy as np
 
-assets = Path(__file__).resolve().parents[1] / 'godot/assets'
+root = Path(__file__).resolve().parents[1]
+assets = root / 'godot/assets'
 out = assets / 'desk'
 out.mkdir(exist_ok=True)
 rng = np.random.default_rng(205)
@@ -23,22 +25,57 @@ def surface(name, color, grain):
     return im
 
 
+def print_head(photo, color):
+    """Sample one end, retaining the small corner character and the original stroke edges."""
+    width = photo.width
+    head = photo.crop((0, 0, width, round(1.8 * width)))
+    # Use chroma for the coloured inks so shadows on the white stock stay clear.
+    red, green, blue = np.asarray(head, dtype='f').transpose(2, 0, 1)
+    strength = (red - green, green - red, 190 - blue)[color]
+    peak = np.percentile(strength, 95)
+    opacity = np.clip((strength / peak - .24) / .52, 0, 1)
+    # Exclude the tabletop around the rounded corners.
+    opacity[:width//14 if color == 2 else width//20] = 0
+    opacity[:width//12, :width//16] = 0
+    opacity[:width//12, -width//16:] = 0
+    opacity[:, :width//32] = opacity[:, -width//32:] = 0
+    mask = Image.fromarray((opacity * 255).astype('uint8'))
+    # Shadows and specks on the paper can extend the black mask well past the print.
+    # Measure rows and columns with enough ink, keeping the soft edges in the crop.
+    ink = opacity > .5
+    rows = np.flatnonzero(ink.sum(axis=1) >= width * .01)
+    cols = np.flatnonzero(ink.sum(axis=0) >= width * .01)
+    left, top = cols[0] - 2, rows[0] - 2
+    right, bottom = cols[-1] + 3, rows[-1] + 3
+    # Centre the two prints independently to correct the small offsets in the photos.
+    scale = min(.90 * w / (right - left), 1.28 * w / (bottom - top))
+    size = (round((right - left) * scale), round((bottom - top) * scale))
+    mask = mask.crop((left, top, right, bottom)).resize(size, Image.Resampling.LANCZOS)
+    stamp = Image.new('L', (w, round(1.4 * w)))
+    stamp.paste(mask, ((w - size[0]) // 2, round(.07 * w)))
+    return stamp
+
+
 w, h = 232, 944
-brush = ImageFont.truetype(str(assets/'fonts/MaShanZheng-Regular.ttf'), 180)
-small = ImageFont.truetype(str(assets/'fonts/LXGWNeoXiHeiPlus.ttf'), 56)
+inks = ['#c62d1c', '#08743e', '#201d1c']
 sheet = Image.new('RGB', (w*6, h*4))
 for n, ch in enumerate(chars):
+    # The photographed 土 occupies the 士 slot in 七十士.
+    path = root / 'assets' / ('土.jpg' if ch == '士' else f'{ch}.jpg')
+    with Image.open(path) as source:
+        photo = ImageOps.exif_transpose(source).convert('RGB')
     flecks = noise(w,h)*4 + noise(w,h,1.2,9)*2 + noise(w,h,22,35)*2
     card = Image.fromarray(np.clip([251,245,229] + flecks[...,None],0,255).astype('uint8'))
-    ink = ['#bc251c','#126f38','#191515'][n%3]
-    top = card.crop((0,0,w,260))
-    d = ImageDraw.Draw(top)
-    d.text((116,218),ch,font=brush,anchor='ms',fill=ink,stroke_width=3,stroke_fill=ink)
-    d.text((187,61),ch,font=small,anchor='ms',fill=ink)
-    card.paste(top)
-    card.paste(top.transpose(Image.Transpose.ROTATE_180),(0,h-260))
+    ink = inks[n % 3]
+    top = print_head(photo, n % 3)
+    bottom = print_head(photo.transpose(Image.Transpose.ROTATE_180), n % 3)
+    card.paste(ink, (0, 0, w, top.height), top)
+    card.paste(ink, (0, h-bottom.height, w, h), bottom.transpose(Image.Transpose.ROTATE_180))
     sheet.paste(card, (n%6*w,n//6*h))
 sheet.save(out/'faces.webp', quality=95)
+if '--faces-only' in sys.argv:
+    sys.exit()
+
 back = Image.new('RGB',(w,h),'#892518')
 d = ImageDraw.Draw(back)
 for inset in [10,18,30]:

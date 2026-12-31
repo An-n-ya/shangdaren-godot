@@ -382,8 +382,27 @@ func _check_grip(v) -> void:
 	v._handle_tap(Vector2(380, 310))
 	await _frames(2)
 	_check(v._settings_tab == v.SettingsTab.DISPLAY, "切到显示与手牌")
+	var title: ShaderMaterial = v._desk._titles[0].get_surface_override_material(0)
+	_check(not v._classic_faces and title.get_shader_parameter("atlas") == v._desk.ATLAS,
+		"默认使用实拍牌面")
+	v._handle_tap(v.FACE_PREVIEWS[1].get_center())
+	await _frames(2)
+	_check(v._classic_faces and title.get_shader_parameter("atlas") == v._desk.CLASSIC_ATLAS,
+		"点击毛笔字预览立即切换封面")
+	v._handle_tap(v.FACE_PREVIEWS[0].get_center())
+	await _frames(2)
+	_check(not v._classic_faces and title.get_shader_parameter("atlas") == v._desk.ATLAS,
+		"点击实拍预览立即切回实拍牌面")
+	v._handle_tap(v.FACE_PREVIEWS[1].get_center())
+	v._set_classic_faces(false)
+	v._load_preferences()
+	_check(v._classic_faces, "重新读取设置保留旧版牌面")
 	v._handle_tap(v.GRIP_BUTTON.get_center())
 	await _frames(2)
+	var preview: ShaderMaterial = v._desk._pool[0].get_surface_override_material(0)
+	_check(preview.get_shader_parameter("atlas") == v._desk.CLASSIC_ATLAS, "手牌预览使用旧版图集")
+	v._set_classic_faces(false)
+	_check(preview.get_shader_parameter("atlas") == v._desk.ATLAS, "切回实拍时刷新已创建的手牌")
 	_check(v._editing_grip and v._desk._used == 20 and v._hand_slots == prev_hand, "准备页预览示例牌，不改动真实手牌")
 	var target := Vector3i(83, 45, 92)
 	for i in 3:
@@ -411,10 +430,9 @@ func _check_grip(v) -> void:
 	v._grip.values = Vector3i(0, 50, 0)
 	var single: Dictionary = v._column_layout(0, 1)
 	v._grip.values = Vector3i(100, 50, 100)
-	_check(single == v._column_layout(0, 1), "仅剩一列时弧度和列间覆盖不改变牌位或字印")
+	_check(single == v._column_layout(0, 1), "仅剩一列时弧度和列间覆盖不改变牌位")
 	var hit_ok := true
 	var bounds_ok := true
-	var uniform_ink := true
 	for values in [Vector3i.ZERO, Vector3i(100, 0, 0), Vector3i(0, 100, 100), Vector3i(100, 100, 100), target]:
 		v._grip.values = values
 		for counts in [true, false]:
@@ -422,9 +440,7 @@ func _check_grip(v) -> void:
 			await _frames(2)
 			for slot in v._hand_slots:
 				var point: Vector2 = slot.rect.get_center()
-				var ink: Vector2 = point + slot.pose.x * (slot.stamp.y * 60.0)
-				hit_ok = hit_ok and v._hand_slot_at(ink).get("index", -1) == slot.index
-				uniform_ink = uniform_ink and slot.stamp.x == v._hand_slots[0].stamp.x
+				hit_ok = hit_ok and v._hand_slot_at(point).get("index", -1) == slot.index
 			var limit: float = v.COUNTS_PANEL.position.x if counts else v.COUNTS_TOGGLE.position.x
 			for n in range(1, v.game.rules.config.win_tile_count() + 1):
 				for i in n:
@@ -433,8 +449,7 @@ func _check_grip(v) -> void:
 					var box: Rect2 = layout.frame * area
 					bounds_ok = bounds_ok and Rect2(239, 348, 802, 372).encloses(box)
 					bounds_ok = bounds_ok and box.end.x + v.Grip.DRAW_GAP + v.CARD_SIZE.x < limit
-	_check(hit_ok and v._hand_slots.size() == 20, "不同握法下 20 张牌逐一命中字印，包括两侧叠牌")
-	_check(uniform_ink, "最左列无覆盖时字印与其余牌等大")
+	_check(hit_ok and v._hand_slots.size() == 20, "不同握法下 20 张牌逐一命中露出的牌头，包括两侧叠牌")
 	_check(bounds_ok, "极值组合下牌头、抬牌和新摸的牌均不遮挡牌表与明牌")
 	var first: Dictionary = v._hand_slots[0]
 	var point: Vector2 = first.rect.get_center()

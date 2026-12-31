@@ -20,6 +20,13 @@ godot --path godot -- --demo=claim
 
 ## 重新生成
 
+只更新牌面时，将 24 张《孔乙己》实拍放在仓库根目录的 `assets/`，按牌字命名为 JPG。当前这套实拍的「土.jpg」对应「七十士」的「士」。脚本按照片方向提取两端字印和角字，生成对局、封面、规则说明与结算共用的图集。
+
+```sh
+python3 art/textures.py --faces-only
+godot --headless --path godot --import
+```
+
 以下步骤会覆盖对应的贴图、布景、模型和 Blender 文件。手动修改的模型请先另存。只调整玩法或界面时不需要重新生成。生成环境使用 Python 3.13、Pillow、NumPy 和 Blender 5.3。
 
 ```sh

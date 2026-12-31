@@ -2,7 +2,7 @@ class_name TableDraw
 extends Control
 ## 清江茶馆背景、青绒牌桌、竖排牌面和通用控件。
 
-const LETTERING := preload("res://assets/cards/lettering.svg")
+const LETTERING := preload("res://assets/desk/faces.webp")
 const REVERSE := preload("res://assets/cards/reverse.svg")
 const COIN := preload("res://assets/cards/coin.svg")
 const PAPER := preload("res://assets/table/ledger.webp")
@@ -13,14 +13,15 @@ const UI := preload("res://assets/fonts/LXGWNeoXiHeiPlus.ttf")
 
 const C_INK_RED := Color("bf3526")
 const C_INK_BLACK := Color("1f1c1a")
-const C_TILE_FACE := Color("fff2d9")
 var _colorblind := false
+var _classic_faces := false
 const C_GOLD := Color("ffe08a")
 const C_GOLD_DEEP := Color("e8b64c")
 const C_CREAM := Color("f6ecd6")
 const C_MUTED := Color("b9c6dd")
 const LONG_RATIO := 11.8 / 2.9
-const LONG_INKS := [Color("c4221e"), Color("137638"), Color("191717")]
+const HEAD_RATIO := 1.4
+const CLASSIC_INKS := [Color("c4221e"), Color("137638"), Color("191717")]
 const TRAY_RECT := Rect2(576, 24, 128, 38)
 
 
@@ -74,41 +75,33 @@ func vgrad(rect: Rect2, top: Color, bottom: Color) -> void:
 	draw_polygon(pts, PackedColorArray([top, top, bottom, bottom]))
 
 
-## 同一张字形图集提供所有尺寸，角标只在大牌上出现。
+## 与 3D 牌桌共用整张长牌图集，短牌只取上端字印。
 func glyph_region(tile: int) -> Rect2:
 	var cell := LETTERING.get_size() / Vector2(6, 4)
 	return Rect2(Vector2(tile % 6, tile / 6) * cell, cell)
 
 
+## 设置页同时展示两套对局图集，按实际牌宽截取上半张。
+func draw_face_sample(rect: Rect2, atlas: Texture2D, tile: int) -> void:
+	rrect(Rect2(rect.position + Vector2(1, 3), rect.size), Color("071b1899"), 4)
+	rrect(rect, Color("fbf5e5"), 4)
+	var region := glyph_region(tile)
+	region.size.y = region.size.x * rect.size.y / rect.size.x
+	draw_texture_rect_region(atlas, rect.grow(-1), region)
+	if _colorblind:
+		_draw_color_marks(rect, tile)
+
+
+func _draw_color_marks(face: Rect2, tile: int) -> void:
+	var w := face.size.x
+	for i in tile % 3 + 1:
+		var dot := face.position + Vector2(w * (0.09 + 0.105 * i), w * 0.09)
+		draw_circle(dot, w * 0.055, C_CREAM)
+		draw_circle(dot, w * 0.035, C_INK_BLACK)
+
+
 func draw_tile(rect: Rect2, tile: int, selected: bool = false, drawn: bool = false) -> void:
-	var w := rect.size.x
-	var rad := maxi(2, roundi(w * 0.068))
-	var lift := maxf(1.0, w * 0.042)
-	var shadow := rect.grow(1.0)
-	shadow.position.y += lift + (5.0 if selected else 1.0)
-	rrect(shadow, Color("0e100f61"), rad + 1)
-	rrect(Rect2(rect.position + Vector2(0, lift), rect.size), Color("b49b75"), rad)
-	if selected:
-		rrect(rect.grow(3), C_GOLD, rad + 2, Color("ad6a24"), 1)
-	rrect(rect, C_TILE_FACE, rad, Color("d4bb94"), 1)
-	var large := w >= 44.0
-	var side := minf(w * (0.83 if large else 0.91), rect.size.y * 0.75)
-	var center := rect.get_center()
-	if large:
-		var pad := w * 0.058
-		draw_texture_rect_region(PAPER, rect.grow(-pad), Rect2(340 + tile % 6 * 125, 60 + tile / 6 * 130, 106, 148))
-		rrect(rect.grow(-pad), Color.TRANSPARENT, maxi(1, rad - 2), Color("bc925e7a"), 1)
-		var size := roundi(w * 0.215)
-		var ink := C_INK_RED if Rules.is_red(tile) else C_INK_BLACK
-		txt_r(Rules.char_of(tile), rect.end.x - w * 0.10, rect.position.y + w * 0.30, size, ink)
-		center.y += w * 0.07
-	if _colorblind and Rules.is_red(tile):
-		rrect(Rect2(rect.position + Vector2(w * 0.34, 1), Vector2(w * 0.32, maxf(3.0, w * 0.07))), C_INK_RED, 1)
-	draw_texture_rect_region(LETTERING, Rect2(center - Vector2.ONE * side / 2, Vector2.ONE * side), glyph_region(tile))
-	if drawn:
-		var p := rect.position + Vector2(w * 0.19, w * 0.21)
-		draw_circle(p, w * 0.09, C_INK_RED)
-		draw_circle(p, w * 0.036, C_CREAM)
+	draw_long_card(rect.get_center(), rect.size, 0.0, tile, 0.0, selected, drawn)
 
 
 ## 手牌与打出的长牌共用同一副字模，叠放时只显示露出的牌头。
@@ -137,34 +130,50 @@ func draw_long_card_at(frame: Transform2D, size: Vector2, tile: int, lift: float
 	rrect(Rect2(face.position + Vector2(0, 2), size), Color("b8a074") if jing else Color("b9b5a7"), radius)
 	if selected:
 		rrect(face.grow(3), C_GOLD, radius + 2, Color("ac671c"), 1)
-	rrect(face, Color("f8ebd0") if jing else Color("fffcf3"), radius, Color("c89d54") if jing else Color("e2d9c6"), 1)
-	if w >= 36:
-		draw_texture_rect_region(PAPER, face.grow(-2), Rect2(370 + tile * 9, 184, w * 2, size.y * 2), Color(1, 1, 1, 0.16))
-		if jing:
-			vgrad(face.grow(-2), Color(0.98, 0.90, 0.65, 0.22), Color(0.76, 0.58, 0.26, 0.16))
-			rrect(face.grow(-4), Color.TRANSPARENT, maxi(1, radius - 2), Color("b8894088"), 1)
-		else:
-			vgrad(face.grow(-2), Color(1, 1, 1, 0.22 + 0.26 * lift), Color(0.67, 0.52, 0.3, 0.045))
-	elif jing:
+	var paper_color := Color("fbf5e5")
+	if _classic_faces:
+		paper_color = Color("f8ebd0") if jing else Color("fffcf3")
+	rrect(face, paper_color, radius, Color("c89d54") if jing else Color("e2d9c6"), 1)
+	if _classic_faces:
+		if w >= 36:
+			draw_texture_rect_region(PAPER, face.grow(-2), Rect2(370 + tile * 9, 184, w * 2, size.y * 2), Color(1, 1, 1, 0.16))
+	else:
+		_draw_photo_face(face, tile)
+	if jing:
 		vgrad(face.grow(-1), Color(0.98, 0.90, 0.65, 0.18), Color(0.76, 0.58, 0.26, 0.14))
+		rrect(face.grow(-3), Color.TRANSPARENT, maxi(1, radius - 2), Color("b8894088"), 1)
 	if selected:
 		rrect(face, Color("ffcc4226"), radius, C_GOLD_DEEP, 2)
 	if drawn:
 		var dot := face.position + Vector2(10, 10)
 		draw_circle(dot, 5, C_INK_RED)
 		draw_circle(dot, 2, C_CREAM)
-	var head_width := minf(w, size.y * 0.94)
-	var tip := Vector2.UP * size.y * 0.5
-	_draw_card_stamp(frame.translated_local(tip), head_width, tile, 1.0)
-	var reveal := smoothstep(0.79, 1.0, size.y / (w * LONG_RATIO))
-	if reveal > 0.0:
-		_draw_card_stamp(frame.translated_local(-tip).rotated_local(PI), head_width, tile, reveal)
+	if _classic_faces:
+		var head_width := minf(w, size.y * 0.94)
+		var tip := Vector2.UP * size.y * 0.5
+		_draw_classic_stamp(frame.translated_local(tip), head_width, tile, 1.0)
+		var reveal := smoothstep(0.79, 1.0, size.y / (w * LONG_RATIO))
+		if reveal > 0.0:
+			_draw_classic_stamp(frame.translated_local(-tip).rotated_local(PI), head_width, tile, reveal)
+	elif _colorblind:
+		_draw_color_marks(face, tile)
 	draw_set_transform(Vector2.ZERO)
 
 
-func _draw_card_stamp(frame: Transform2D, width: float, tile: int, alpha: float) -> void:
+func _draw_photo_face(face: Rect2, tile: int) -> void:
+	var region := glyph_region(tile)
+	var print_rect := face.grow(-1)
+	if face.size.y < face.size.x * LONG_RATIO:
+		region.size.y = roundf(region.size.x * HEAD_RATIO)
+		print_rect.size.x = minf(print_rect.size.x, print_rect.size.y / HEAD_RATIO)
+		print_rect.size.y = print_rect.size.x * HEAD_RATIO
+		print_rect.position.x = -print_rect.size.x * 0.5
+	draw_texture_rect_region(LETTERING, print_rect, region)
+
+
+func _draw_classic_stamp(frame: Transform2D, width: float, tile: int, alpha: float) -> void:
 	draw_set_transform_matrix(frame.scaled_local(Vector2.ONE * (width / 58.0)))
-	var color := Color(LONG_INKS[tile % 3], alpha)
+	var color := Color(CLASSIC_INKS[tile % 3], alpha)
 	var ch := Rules.char_of(tile)
 	txt_outline_c(ch, 0, 55, 45, color, color, BRUSH)
 	if width >= 35:

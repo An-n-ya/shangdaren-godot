@@ -84,7 +84,7 @@ func preferences() -> void:
 	v._handle_tap(v.SETTINGS_RECT.get_center())
 	await frames()
 	for point in [Vector2(540, 310), Vector2(540, 384), Vector2(380, 310),
-			Vector2(540, 332), Vector2(380, 384), Vector2(540, 332)]:
+			Vector2(772, 416), Vector2(380, 384), Vector2(540, 332)]:
 		v._handle_tap(point)
 		await frames()
 	check(not v._sounds.enabled and not v._assist and v._reduced_motion and v._show_counts, "四项偏好可独立切换")
@@ -95,7 +95,7 @@ func preferences() -> void:
 	v._handle_tap(Vector2(380, 236))
 	await frames()
 	check(v._use_roots, "默认以根为单位显示")
-	v._handle_tap(v.UNIT_TOGGLE_POS + Vector2(8, 0))
+	v._handle_tap(v.UNIT_TOGGLE_RECT.get_center())
 	await frames()
 	check(not v._use_roots, "设置开关可切换为按胡显示")
 	v._use_roots = true

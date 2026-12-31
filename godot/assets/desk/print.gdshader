@@ -8,8 +8,6 @@ uniform bool drawn;
 uniform int accent;
 uniform bool jing = false;
 uniform float seconds = 0.0;
-// 手牌上端字印的等比缩放和水平偏移。背面、牌河以及明牌用原图。
-uniform vec2 stamp = vec2(1.0, 0.0);
 
 float _hash12(vec2 p) {
 	vec3 p3 = fract(vec3(p.xyx) * 0.1031);
@@ -39,12 +37,8 @@ float _flecks(vec2 xy, float scale, float threshold) {
 
 void fragment() {
 	vec2 cell = vec2(float(tile % 6), float(tile / 6));
-	vec2 paper = UV;
-	if (stamp.x < 1.0 && UV.y < 0.32) {
-		paper.x = clamp((UV.x - 0.5 - stamp.y) / stamp.x + 0.5, 0.0, 1.0);
-		paper.y = min(UV.y / stamp.x, 0.32);
-	}
-	vec2 at = (cell + mix(vec2(0.018,0.005), vec2(0.982,0.995), paper)) / vec2(6.,4.);
+	// 字印固定在牌面上，叠放时由前面的牌自然遮挡。
+	vec2 at = (cell + mix(vec2(0.018,0.005), vec2(0.982,0.995), UV)) / vec2(6.,4.);
 	vec3 ink = texture(atlas, at).rgb;
 	vec2 xy = UV * vec2(1., 118./29.);
 	vec2 edge = min(xy, vec2(1.,118./29.) - xy);
@@ -123,12 +117,16 @@ void fragment() {
 	}
 	if (drawn) {
 		float r = distance(xy, vec2(.18,.17));
+		ink = mix(ink, vec3(1.0, 0.95, 0.81), 1.-smoothstep(.09,.11,r));
 		ink = mix(ink,vec3(0.62,0.035,0.015), (1.-smoothstep(.068,.092,r))*smoothstep(.024,.05,r));
 	}
 	if (marks) {
+		// 浅色描边让黑牌上的点也能看清。
 		for (int i=0; i<3; i++) {
 			if (i <= tile % 3) {
-				ink = mix(ink,vec3(.022),1.-smoothstep(.028,.05,distance(xy,vec2(.12+float(i)*.104,.091))));
+				float r = distance(xy, vec2(.09 + float(i) * .105, .09));
+				ink = mix(ink, vec3(1.0, 0.95, 0.81), 1.-smoothstep(.05,.065,r));
+				ink = mix(ink, vec3(.022), 1.-smoothstep(.028,.05,r));
 			}
 		}
 	}

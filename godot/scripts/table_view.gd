@@ -137,7 +137,9 @@ const REPLAY_CONTROLS := Rect2(1036, 494, 228, 210)
 const REPLAY_BACK := Rect2(20, 12, 118, 38)
 const REPLAY_VIEW := Rect2(1078, 12, 182, 38)
 const REPLAY_HAND_LIFT := 24.0
-const GRIP_BUTTON := Rect2(512, 399, 450, 58)
+const UNIT_TOGGLE_RECT := Rect2(512, 204, 450, 64)
+const FACE_PREVIEWS := [Rect2(512, 204, 218, 180), Rect2(744, 204, 218, 180)]
+const GRIP_BUTTON := Rect2(512, 448, 450, 46)
 const UPDATE_CHECK_RECT := Rect2(848, 132, 114, 38)
 const GRIP_CANCEL := Rect2(300, 53, 90, 44)
 const GRIP_RESET := Rect2(748, 53, 114, 44)
@@ -149,7 +151,6 @@ const Guests := preload("res://scripts/guests.gd")
 var _guest_slot := 0
 var _guest_error := ""
 var _lineup := [0, 1, 0]
-const UNIT_TOGGLE_POS := Vector2(528, 236)
 var _coach := 0
 var _suggestion := ""
 var _suggested_tile := -1
@@ -181,6 +182,7 @@ func _load_preferences() -> void:
 		_music_enabled = config.get_value("table", "music", _sounds.enabled)
 		_vibrate = config.get_value("table", "vibrate", true)
 		_colorblind = config.get_value("table", "marks", false)
+		_set_classic_faces(config.get_value("table", "classic_faces", false) == true)
 		_grip.load_config(config)
 		var level: String = config.get_value("ai", "level", SdrGame.Strategy.Level.keys()[game.ai_level])
 		if level in SdrGame.Strategy.Level:
@@ -242,6 +244,12 @@ func _bot_id() -> int:
 	return clampi(int(_net.state.get("bot", 1)), 0, Guests.NAMES.size() - 1)
 
 
+func _set_classic_faces(enabled: bool) -> void:
+	_classic_faces = enabled
+	_desk.set_classic_faces(enabled)
+	queue_redraw()
+
+
 func _save_preferences() -> void:
 	if _preferences_path.is_empty():
 		return
@@ -254,6 +262,7 @@ func _save_preferences() -> void:
 	config.set_value("table", "music", _music_enabled)
 	config.set_value("table", "vibrate", _vibrate)
 	config.set_value("table", "marks", _colorblind)
+	config.set_value("table", "classic_faces", _classic_faces)
 	_grip.save_config(config)
 	config.set_value("ai", "right", _lineup[1])
 	config.set_value("ai", "left", _lineup[2])
@@ -827,7 +836,7 @@ func _on_pointer_move(pos: Vector2) -> void:
 			"drawn": slot.drawn,
 			"discard": _press.discard,
 			"index": int(slot.index),
-			"origin": rect, "layer": slot.layer, "stamp": slot.stamp,
+			"origin": rect, "layer": slot.layer,
 			"angle": slot.pose.get_rotation(),
 			"start": _press.pos,
 			"pos": _press.pos, "tilt": 0.0, "motion_t": _time,
@@ -929,11 +938,9 @@ func _drag_pose(d: Dictionary, pos: Vector2) -> Dictionary:
 
 func _draw_moving_card(pose: Dictionary, source: Dictionary, selected: bool = false) -> void:
 	var layer := Grip.FRONT
-	var stamp := Vector2.RIGHT
 	if pose.has("edge"):
 		layer = source.layer
-		stamp = source.stamp.lerp(Vector2.RIGHT, pose.lift)
-	_desk.card(source.tile, _desk.hand_pose(pose.center, pose.angle, layer), 2 if selected else 0, false, false, stamp)
+	_desk.card(source.tile, _desk.hand_pose(pose.center, pose.angle, layer), 2 if selected else 0, false, false)
 
 
 func _end_drag(pos: Vector2) -> void:
@@ -1621,7 +1628,7 @@ func _draw_hand() -> void:
 				hit_rect.size.y = CARD_SIZE.y
 			var slot := {"tile": tile, "rect": rect, "pull_rect": pull_rect, "hit_rect": hit_rect,
 				"local_rect": local, "col": ci, "row": row, "index": idx,
-				"layer": (cols.size() - 1 - ci) * Grip.ROWS + row, "stamp": layout.stamp,
+				"layer": (cols.size() - 1 - ci) * Grip.ROWS + row,
 				"pose": pose, "selected": row == selected_row, "drawn": false}
 			_hand_slots.append(slot)
 			if idx == joining:
@@ -1662,7 +1669,7 @@ func _draw_loose_card(index: int, tile := -1) -> Dictionary:
 	var rect := Rect2(Vector2(right + Grip.DRAW_GAP, loose_y), CARD_SIZE)
 	var slot := {"tile": tile, "rect": rect, "local_rect": rect, "pull_rect": rect,
 		"hit_rect": rect, "col": -1, "row": 0, "index": index, "pose": Transform2D.IDENTITY,
-		"layer": 0, "stamp": Vector2.RIGHT, "selected": selected, "drawn": true}
+		"layer": 0, "selected": selected, "drawn": true}
 	_hand_slots.append(slot)
 	if _draw_in_flight():
 		_fx.target = slot
@@ -1693,7 +1700,7 @@ func _draw_hand_column(pile: Array[Dictionary], bottom: float, show_body: bool) 
 		var related: bool = _assist and _match_tile >= 0 and Rules.round_of(slot.tile) == Rules.round_of(_match_tile)
 		var accent := 3 if slot.selected else (2 if marked else (1 if related else 0))
 		var rect := Rect2(pose * face.get_center() - face.size * 0.5, face.size)
-		_desk.card(slot.tile, _desk.in_hand(rect, slot.layer, pose.get_rotation()), accent, slot.drawn, true, slot.stamp)
+		_desk.card(slot.tile, _desk.in_hand(rect, slot.layer, pose.get_rotation()), accent, slot.drawn)
 
 
 func _draw_curve_arrow(from: Vector2, to: Vector2, col: Color) -> void:
@@ -2018,14 +2025,15 @@ func _draw_room(reveal: float, opening: float) -> void:
 		draw_rect(Rect2(0, 0, 1280, 720), Color(0.02, 0.08, 0.11, 0.58 * opening))
 
 
-func _row_toggle(label: String, y: float, on: bool, fn: Callable, detail := "") -> void:
-	txt(label, 528, y + 7, 19, C_CREAM)
+func _row_toggle(label: String, bounds: Rect2, on: bool, fn: Callable, detail := "") -> void:
+	var y := bounds.get_center().y
+	txt(label, bounds.position.x + 16, y + 7, 19, C_CREAM)
 	if not detail.is_empty():
-		txt_r(detail, 876, y + 6, 16, Color("b6cfc4"))
-	var sw := Rect2(898, y - 14, 48, 28)
+		txt_r(detail, bounds.end.x - 86, y + 6, 16, Color("b6cfc4"))
+	var sw := Rect2(bounds.end.x - 64, y - 14, 48, 28)
 	rrect(sw, C_GOLD if on else Color(1, 1, 1, 0.16), 14)
 	draw_circle(sw.get_center() + Vector2(10 if on else -10, 0), 10, BOOK_INK if on else C_CREAM)
-	_add_hot(Rect2(512, y - 32, 450, 64), func():
+	_add_hot(bounds, func():
 		fn.call()
 		_save_preferences())
 
@@ -2077,7 +2085,7 @@ func _draw_grip_sample() -> void:
 			var local := _grip.head(layout.area, row, col.size(), -1, 0)
 			var rect := Rect2(frame * local.get_center() - local.size * 0.5, local.size)
 			var world := _desk.in_hand(rect, (SAMPLE_HAND.size() - 1 - ci) * Grip.ROWS + row, frame.get_rotation())
-			_desk.card(col[row], world, 0, false, true, layout.stamp)
+			_desk.card(col[row], world)
 
 
 func _draw_grip_editor() -> void:
@@ -2201,21 +2209,23 @@ func _draw_settings() -> void:
 		_setting_choice(tab, SETTINGS_TABS[i], i == _settings_tab, _select_settings_tab.bind(i))
 	match _settings_tab:
 		SettingsTab.GAME:
-			_row_toggle("以根计分", UNIT_TOGGLE_POS.y, _use_roots, func(): _use_roots = not _use_roots,
+			_row_toggle("以根计分", UNIT_TOGGLE_RECT, _use_roots, func(): _use_roots = not _use_roots,
 				"1 根 = 4 胡 · 当前按%s显示" % _unit_name())
-			_row_toggle("牌局辅助", 310, _assist, func(): _assist = not _assist)
-			_row_toggle("展开牌表", 384, _show_counts, func(): _show_counts = not _show_counts)
+			_row_toggle("牌局辅助", Rect2(512, 278, 450, 64), _assist, func(): _assist = not _assist)
+			_row_toggle("展开牌表", Rect2(512, 352, 450, 64), _show_counts, func(): _show_counts = not _show_counts)
 			_settings_link(Rect2(512, 429, 450, 58), "规则速查", "查看玩法", _open_rules)
 		SettingsTab.DISPLAY:
-			_row_toggle("色弱角标", 236, _colorblind, func(): _colorblind = not _colorblind)
-			_row_toggle("减少动画", 332, _reduced_motion, func(): _reduced_motion = not _reduced_motion)
+			_face_preview(FACE_PREVIEWS[0], false)
+			_face_preview(FACE_PREVIEWS[1], true)
+			_row_toggle("色弱角标", Rect2(512, 388, 218, 56), _colorblind, func(): _colorblind = not _colorblind)
+			_row_toggle("减少动画", Rect2(744, 388, 218, 56), _reduced_motion, func(): _reduced_motion = not _reduced_motion)
 			_settings_link(GRIP_BUTTON, "手牌握法", "调整与预览", _open_grip)
 		SettingsTab.AUDIO:
-			_row_toggle("背景音乐", 236, _music_enabled, func(): _music_enabled = not _music_enabled)
-			_row_toggle("纸牌音效", 332, _sounds.enabled, func():
+			_row_toggle("背景音乐", Rect2(512, 204, 450, 64), _music_enabled, func(): _music_enabled = not _music_enabled)
+			_row_toggle("纸牌音效", Rect2(512, 300, 450, 64), _sounds.enabled, func():
 				_sounds.enabled = not _sounds.enabled
 				_sounds.play("tap"))
-			_row_toggle("振动反馈", 428, _vibrate, func(): _vibrate = not _vibrate)
+			_row_toggle("振动反馈", Rect2(512, 396, 450, 64), _vibrate, func(): _vibrate = not _vibrate)
 		SettingsTab.AI:
 			_draw_ai_settings()
 	draw_line(Vector2(308, 512), Vector2(972, 512), TRIM)
@@ -2232,6 +2242,29 @@ func _draw_settings() -> void:
 	rrect(close, C_GOLD, 26)
 	txt_c("关闭", 874, 567, 19, C_INK_BLACK)
 	_add_hot(close, func(): _show_settings = false)
+
+
+func _face_preview(rect: Rect2, classic: bool) -> void:
+	var active := classic == _classic_faces
+	var atlas: Texture2D = _desk.CLASSIC_ATLAS if classic else _desk.ATLAS
+	var felt: Texture2D = _desk.MAPS.Baize
+	rrect(rect, Color("1c4039"), 12, C_GOLD if active else TRIM, 3 if active else 1)
+	var field := Rect2(rect.position + Vector2(5, 5), Vector2(rect.size.x - 10, 126))
+	draw_texture_rect_region(felt, field, Rect2(170, 650, 520, 315))
+	for i in 3:
+		var card := Rect2(field.position + Vector2(8 + 66 * i, 9), Vector2(60, 106))
+		draw_face_sample(card, atlas, 3 + i)
+	var label := "行书清韵" if classic else "木刻拙趣"
+	txt_c(label, rect.get_center().x, rect.end.y - 17, 19, C_GOLD if active else C_CREAM)
+	if active:
+		var center := rect.end - Vector2(23, 25)
+		draw_circle(center, 10, C_GOLD)
+		draw_polyline(PackedVector2Array([center + Vector2(-5, 0), center + Vector2(-1, 4),
+			center + Vector2(5, -4)]), C_INK_BLACK, 2, true)
+	_add_hot(rect, func():
+		if classic != _classic_faces:
+			_set_classic_faces(classic)
+			_save_preferences())
 
 
 func _settings_link(rect: Rect2, label: String, action: String, fn: Callable) -> void:
@@ -2433,7 +2466,10 @@ func _draw_winning_hand() -> void:
 		for j in tiles.size():
 			var winning: bool = j == col.get("winning", -1)
 			var y := 374.0 - (tiles.size() - j - 1) * (54.0 if tiles.size() == 4 else 80.0) * unfold - lift
-			draw_long_card(Vector2(x, y), Vector2(width, 84), 0.0, tiles[j], lift / 32, winning, false, game.rules.is_jing(tiles[j]))
+			# 四张叠放时，前三张只露出 54 像素，字印需落在可见范围内。
+			var height := 54.0 if not _classic_faces and tiles.size() == 4 and j < 3 else 84.0
+			draw_long_card(Vector2(x, y + (height - 84.0) * 0.5), Vector2(width, height), 0.0,
+				tiles[j], lift / 32, winning, false, game.rules.is_jing(tiles[j]))
 		var kind := "明句" if col.exposed else "暗句"
 		if tiles.size() == 2:
 			kind = "对子" if tiles[0] == tiles[1] else "同句异字"
@@ -2647,7 +2683,6 @@ func _build_fx() -> void:
 	elif kind == "discard":
 		var from_rect: Rect2
 		var layer := 0
-		var stamp := Vector2.RIGHT
 		var automatic := not _discard_origin.has_area()
 		if seat == bottom:
 			var arr: Array = _hand_cache.get(tile, [])
@@ -2675,7 +2710,6 @@ func _build_fx() -> void:
 					removed = slot.index
 					loose_discard = slot.drawn
 					layer = slot.layer
-					stamp = slot.stamp
 					angle = slot.pose.get_rotation()
 					from_rect = slot.pull_rect
 					break
@@ -2693,7 +2727,7 @@ func _build_fx() -> void:
 			release = {"center": from_rect.get_center(), "size": CARD_SIZE, "angle": 0.0, "lift": 1.0}
 		_release = null
 		_fx = {"kind": "discard", "tile": tile, "seat": seat, "from": from_rect,
-			"angle": angle, "layer": layer, "stamp": stamp, "before": before, "release": release,
+			"angle": angle, "layer": layer, "before": before, "release": release,
 			"join_index": -1}
 		if not kept.is_empty():
 			_join_drawn_card(kept)
@@ -2792,7 +2826,7 @@ func _insert_card(slot: Dictionary, tile: int, p: float, start: Transform3D) -> 
 	if p < DEAL_ALIGN:
 		_desk.fly(tile, start, target, smoothstep(0, DEAL_ALIGN, p))
 	else:
-		_desk.card(tile, target, 0, false, false, slot.stamp.lerp(Vector2.RIGHT, pose.lift))
+		_desk.card(tile, target, 0, false, false)
 
 
 func _action_3d(p: float) -> void:
@@ -3190,6 +3224,8 @@ func _run_demo(demo: String, shot: String) -> void:
 		game._present(game.engine.step())
 	elif demo == "result" or demo == "lose":
 		_demo_base()
+		# 结算会逐张保存剩余牌堆，演示牌例也需要有效的牌号。
+		game.wall_tiles.assign(range(Rules.CHARS.length()))
 		if demo == "result":
 			var wh := [0, 0, 0, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 23, 23]
 			game.hands[Rules.ME] = wh
@@ -3197,7 +3233,6 @@ func _run_demo(demo: String, shot: String) -> void:
 			game.hands[Rules.OPP] = [0, 1, 1, 2, 3, 4, 6, 7, 10, 12, 13, 18, 20, 21, 22, 23]
 			game.hands[Rules.OPP].sort()
 			game.melds[Rules.OPP] = [{"type": "seq", "tiles": [15, 16, 17]}]
-			game.wall_tiles.resize(24)
 			game._present(game.engine.step([{"type": "self", "seat": Rules.ME}]))
 		else:
 			var wh2 := [0, 0, 0, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 23, 23]
@@ -3205,7 +3240,6 @@ func _run_demo(demo: String, shot: String) -> void:
 			game.river.append(wh2.back())
 			game.hands[Rules.ME] = [0, 1, 2, 3, 4, 5, 7, 9, 10, 11, 12, 14, 15, 16, 17, 18, 20, 21, 23]
 			game.hands[Rules.ME].sort()
-			game.wall_tiles.resize(24)
 			game.engine.phase = SdrGame.Phase.CLAIM
 			game._present(game.engine.step([{"type": "hu", "seat": Rules.OPP, "tile": wh2.back()},
 				{"type": "pass", "seat": Rules.OPP2, "tile": wh2.back()}]))
