@@ -151,10 +151,11 @@ func deck_pose(n: int) -> Transform3D:
 	return Transform3D(back, DECK_POS + Vector3.UP * ((n - 1) * STOCK_LAYER))
 
 
-## _draw 中新建或复用的牌，须先把位姿同步给渲染器，避免闪出默认位置或旧牌位。
+## 碰牌时，原弃牌的模型会被首张手牌复用。即使模型一直可见，也要在 _draw 中
+## 同步位置，否则新牌面可能在上一帧的牌位上显示一帧。
 func _reveal(node: MeshInstance3D) -> void:
+	node.force_update_transform()
 	if not node.visible:
-		node.force_update_transform()
 		node.show()
 
 
@@ -261,7 +262,10 @@ func card(tile: int, pose: Transform3D, accent := 0, drawn := false, resting := 
 	mat.set_shader_parameter("marks", _marks)
 	mat.set_shader_parameter("jing", tile >= 0 and (_jing_mask & (1 << tile)) != 0)
 	mat.set_shader_parameter("seconds", _seconds)
-	instance.get_child(0).visible = resting
+	var contact := instance.get_child(0) as MeshInstance3D
+	contact.visible = resting
+	if resting:
+		contact.force_update_transform()
 	instance.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON if resting and pose.origin.y < 0.9 else GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	_reveal(instance)
 
